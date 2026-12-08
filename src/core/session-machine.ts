@@ -1,21 +1,18 @@
 import type { LanguageCode, TranslateErrorCode } from '@/shared/types';
 import { shouldTriggerCompose } from './lang-detect';
 
-export interface DraftSnapshot {
+interface TranslationPair {
   sourceText: string;
   translatedText: string;
-  manualTargetText: string | null;
+}
+
+export interface DraftSnapshot extends TranslationPair {
   timestamp: number;
 }
 
-export interface SessionState {
+export interface SessionState extends TranslationPair {
   viewMode: 'source' | 'target';
   status: 'idle' | 'debouncing' | 'translating' | 'ready' | 'error';
-  sourceText: string;
-  translatedText: string;
-  manualTargetText: string | null;
-  targetEdited: boolean;
-  sourceModifiedSinceManualEdit: boolean;
   pendingSwitch: boolean;
   revisionId: number;
   errorMessage: string | null;
@@ -27,7 +24,7 @@ export type SessionCommand =
   | { type: 'CLEAR_TIMERS' }
   | { type: 'SCHEDULE_DEBOUNCE'; revisionId: number }
   | { type: 'SCHEDULE_AUTOFILL'; revisionId: number }
-  | { type: 'START_TRANSLATE'; revisionId: number; text: string }
+  | { type: 'START_TRANSLATE'; revisionId: number; text: string; bypassCache?: boolean }
   | { type: 'CANCEL_TRANSLATE' }
   | { type: 'WRITE_EDITOR'; text: string; targetMode: 'source' | 'target' }
   | { type: 'SAVE_DRAFT' }
@@ -48,9 +45,6 @@ export function createInitialSessionState(): SessionState {
     status: 'idle',
     sourceText: '',
     translatedText: '',
-    manualTargetText: null,
-    targetEdited: false,
-    sourceModifiedSinceManualEdit: false,
     pendingSwitch: false,
     revisionId: 0,
     errorMessage: null,
@@ -61,9 +55,22 @@ export function createInitialSessionState(): SessionState {
 
 export class ComposeSessionMachine {
   private state: SessionState;
+  // The editor can still show a translated prefix while sourceText holds the merged original.
+  private editorText: string;
+  // Keep the pair shown in the editor while the user types against it.
+  // A streaming result only becomes this baseline when it is written.
+  private displayedTarget: (TranslationPair & { status: 'ready' | 'idle' }) | null = null;
 
   constructor(initial?: SessionState) {
     this.state = initial ? { ...initial } : createInitialSessionState();
+    this.editorText = this.state.viewMode === 'target' ? this.state.translatedText : this.state.sourceText;
+    if (initial?.viewMode === 'target') {
+      this.displayedTarget = {
+        sourceText: initial.sourceText,
+        translatedText: initial.translatedText,
+        status: initial.status === 'ready' ? 'ready' : 'idle',
+      };
+    }
   }
 
   getState(): SessionState {
@@ -81,7 +88,6 @@ export class ComposeSessionMachine {
     const entry: DraftSnapshot = {
       sourceText: state.sourceText,
       translatedText: state.translatedText,
-      manualTargetText: state.manualTargetText,
       timestamp: Date.now(),
     };
     const next = [entry, ...state.history];
@@ -96,9 +102,9 @@ export class ComposeSessionMachine {
       return this.result({ type: 'CLEAR_TIMERS' });
     }
 
-    const autoTranslate = opts.autoTranslate ?? true;
-
     if (!text.trim()) {
+      this.editorText = text;
+      this.displayedTarget = null;
       this.state = {
         ...createInitialSessionState(),
         revisionId: this.state.revisionId + 1,
@@ -107,46 +113,34 @@ export class ComposeSessionMachine {
       return this.result({ type: 'CLEAR_TIMERS' }, { type: 'CANCEL_TRANSLATE' }, { type: 'CLEAR_DRAFT' });
     }
 
-    if (this.state.viewMode === 'source') {
-      if (text === this.state.sourceText && (this.state.status === 'ready' || !autoTranslate)) {
-        return this.result();
-      }
-      const schedule = autoTranslate && shouldTriggerCompose(text, opts.targetLang);
-      const saveDraft = !autoTranslate || schedule;
-      const revisionId = saveDraft ? this.state.revisionId + 1 : this.state.revisionId;
+    if (text === this.editorText) return this.result();
+    this.editorText = text;
+    if (text === this.displayedTarget?.translatedText) {
+      // Undoing an edit can bring the exact displayed translation back.
       this.state = {
         ...createInitialSessionState(),
-        sourceText: text,
-        sourceModifiedSinceManualEdit: true,
-        status: schedule ? 'debouncing' : 'idle',
-        revisionId,
+        ...this.displayedTarget,
+        viewMode: 'target',
+        revisionId: this.state.revisionId + 1,
         history: this.state.history,
       };
-      const commands: SessionCommand[] = [{ type: 'CLEAR_TIMERS' }, { type: 'CANCEL_TRANSLATE' }];
-      if (schedule) commands.push({ type: 'SCHEDULE_DEBOUNCE', revisionId });
-      if (saveDraft) commands.push({ type: 'SAVE_DRAFT' });
-      return this.result(...commands);
+      return this.result({ type: 'CLEAR_TIMERS' }, { type: 'CANCEL_TRANSLATE' }, { type: 'SAVE_DRAFT' });
     }
 
-    if (autoTranslate) {
-      const continuedSource = this.getContinuedSource(text, opts.targetLang);
-      if (continuedSource !== null) {
-        return this.translateContinuation(continuedSource, false);
-      }
-    }
-
-    if (text === this.state.translatedText || text === this.state.manualTargetText) {
-      return this.result();
-    }
-
+    const sourceText = this.getContinuedSource(text, opts.targetLang) ?? text;
+    const schedule = (opts.autoTranslate ?? true) && shouldTriggerCompose(sourceText, opts.targetLang);
+    const revisionId = this.state.revisionId + 1;
     this.state = {
-      ...this.state,
-      targetEdited: true,
-      manualTargetText: text,
-      sourceModifiedSinceManualEdit: false,
+      ...createInitialSessionState(),
+      sourceText,
+      revisionId,
+      status: schedule ? 'debouncing' : 'idle',
+      history: this.state.history,
     };
-
-    return this.result({ type: 'SAVE_DRAFT' });
+    const commands: SessionCommand[] = [{ type: 'CLEAR_TIMERS' }, { type: 'CANCEL_TRANSLATE' }];
+    if (schedule) commands.push({ type: 'SCHEDULE_DEBOUNCE', revisionId });
+    commands.push({ type: 'SAVE_DRAFT' });
+    return this.result(...commands);
   }
 
   onCompositionEnd(
@@ -179,7 +173,7 @@ export class ComposeSessionMachine {
   }
 
   onTranslateChunk(revisionId: number, fullText: string): MachineResult {
-    if (revisionId !== this.state.revisionId) {
+    if (revisionId !== this.state.revisionId || this.state.status !== 'translating') {
       return this.result();
     }
     this.state = {
@@ -194,7 +188,7 @@ export class ComposeSessionMachine {
     fullText: string,
     opts: { autoFill: boolean },
   ): MachineResult {
-    if (revisionId !== this.state.revisionId) {
+    if (revisionId !== this.state.revisionId || this.state.status !== 'translating') {
       return this.result();
     }
 
@@ -204,7 +198,6 @@ export class ComposeSessionMachine {
       translatedText: fullText,
       status: 'ready',
       pendingSwitch: false,
-      sourceModifiedSinceManualEdit: false,
       errorCode: null,
       errorMessage: null,
     };
@@ -234,21 +227,23 @@ export class ComposeSessionMachine {
     return this.writeTranslatedText();
   }
 
+  recordDisplayedTarget(translatedText: string): void {
+    this.editorText = translatedText;
+    this.displayedTarget = { sourceText: this.state.sourceText, translatedText, status: 'ready' };
+    this.state = { ...this.state, viewMode: 'target', translatedText, pendingSwitch: false };
+  }
+
   private writeTranslatedText(): MachineResult {
-    this.state = {
-      ...this.state,
-      viewMode: 'target',
-      manualTargetText: null,
-      targetEdited: false,
-      sourceModifiedSinceManualEdit: false,
-    };
+    this.recordDisplayedTarget(this.state.translatedText);
     return this.result(
+      { type: 'CLEAR_TIMERS' },
       { type: 'WRITE_EDITOR', text: this.state.translatedText, targetMode: 'target' },
       { type: 'SAVE_DRAFT' },
     );
   }
 
   invalidateTranslation(): void {
+    if (this.displayedTarget) this.displayedTarget.status = 'idle';
     this.state = {
       ...this.state,
       revisionId: this.state.revisionId + 1,
@@ -256,8 +251,6 @@ export class ComposeSessionMachine {
       pendingSwitch: false,
       // Keep the displayed target for continuation detection and restoring the original.
       translatedText: this.state.viewMode === 'target' ? this.state.translatedText : '',
-      manualTargetText: null,
-      targetEdited: false,
     };
   }
 
@@ -294,116 +287,60 @@ export class ComposeSessionMachine {
   }
 
   onToggleHotkey(currentEditorText: string, targetLang: LanguageCode): MachineResult {
-    if (this.state.viewMode === 'source') {
-      const liveText = currentEditorText;
-      if (!liveText.trim()) {
-        return this.result();
-      }
+    // Editors can replace or clear their value without dispatching an input event.
+    const input = this.onUserInput(currentEditorText, { isComposing: false, targetLang, autoTranslate: false });
+    if (!currentEditorText.trim()) return input;
 
-      const sourceChanged = liveText !== this.state.sourceText;
-      if (sourceChanged) {
-        this.state = {
-          ...this.state,
-          sourceText: liveText,
-          translatedText: '',
-          manualTargetText: null,
-          targetEdited: false,
-          sourceModifiedSinceManualEdit: true,
-          status: 'idle',
-        };
-      }
-
-      if (
-        !sourceChanged &&
-        this.state.status === 'ready' &&
-        this.state.translatedText &&
-        !this.state.sourceModifiedSinceManualEdit
-      ) {
-        const nextText = this.state.manualTargetText ?? this.state.translatedText;
-        this.state = {
-          ...this.state,
-          viewMode: 'target',
-          pendingSwitch: false,
-        };
-        return this.result(
-          { type: 'CLEAR_TIMERS' },
-          { type: 'WRITE_EDITOR', text: nextText, targetMode: 'target' },
-          { type: 'SAVE_DRAFT' },
-        );
-      }
-
-      if (!sourceChanged && this.state.status === 'translating') {
-        this.state = {
-          ...this.state,
-          pendingSwitch: true,
-        };
-        return this.result();
-      }
-
-      const nextRev =
-        !sourceChanged && this.state.status === 'debouncing'
-          ? this.state.revisionId
-          : this.state.revisionId + 1;
-
-      return this.startTranslation(liveText, nextRev);
+    if (this.state.viewMode === 'target') {
+      this.editorText = this.state.sourceText;
+      this.displayedTarget = null;
+      this.state = { ...this.state, viewMode: 'source' };
+      return this.result(
+        ...input.commands,
+        { type: 'CLEAR_TIMERS' },
+        { type: 'WRITE_EDITOR', text: this.state.sourceText, targetMode: 'source' },
+        { type: 'SAVE_DRAFT' },
+      );
     }
 
-    const continuedSource = this.getContinuedSource(currentEditorText, targetLang);
-    if (continuedSource !== null) {
-      return this.translateContinuation(continuedSource, true);
+    if (this.state.status === 'ready') return this.writeTranslatedText();
+    if (this.state.status === 'translating') {
+      this.state = { ...this.state, pendingSwitch: true };
+      return this.result();
     }
-
-    // Restore the original and keep manual edits in the target language.
-    const edited = currentEditorText.trim() && currentEditorText !== this.state.translatedText;
-
-    this.state = {
-      ...this.state,
-      viewMode: 'source',
-      ...(edited && {
-        manualTargetText: currentEditorText, targetEdited: true, sourceModifiedSinceManualEdit: false,
-      }),
-      pendingSwitch: false,
-    };
-    return this.result(
-      { type: 'CLEAR_TIMERS' },
-      { type: 'WRITE_EDITOR', text: this.state.sourceText, targetMode: 'source' },
-      { type: 'SAVE_DRAFT' },
-    );
+    return this.startTranslation(currentEditorText, this.state.sourceText);
   }
 
   onForceTranslate(text: string, targetLang: LanguageCode): MachineResult {
-    const trimmed = text.trim();
-    if (!trimmed) return this.result();
-
-    const nextRev = this.state.revisionId + 1;
-    const continuedSource = this.getContinuedSource(text, targetLang);
-    if (continuedSource !== null) {
-      return this.translateContinuation(continuedSource, true);
-    }
-    const sourceText = this.state.viewMode === 'source' ? text : this.state.sourceText;
-    return this.startTranslation(sourceText, nextRev);
+    if (!text.trim()) return this.onUserInput(text, { isComposing: false, targetLang, autoTranslate: false });
+    const sourceText = this.getContinuedSource(text, targetLang) ?? text;
+    return this.startTranslation(text, sourceText, true);
   }
 
-  private startTranslation(sourceText: string, nextRev: number): MachineResult {
+  private startTranslation(editorText: string, sourceText: string, bypassCache?: boolean): MachineResult {
+    this.editorText = editorText;
+    if (editorText === sourceText) this.displayedTarget = null;
+    const revisionId = this.state.status === 'debouncing' && sourceText === this.state.sourceText
+      ? this.state.revisionId : this.state.revisionId + 1;
     this.state = {
-      ...this.state,
+      ...createInitialSessionState(),
       sourceText,
-      revisionId: nextRev,
+      revisionId,
       pendingSwitch: true,
       status: 'translating',
-      errorCode: null,
-      errorMessage: null,
+      history: this.state.history,
     };
     return this.result(
       { type: 'CLEAR_TIMERS' },
       { type: 'CANCEL_TRANSLATE' },
-      { type: 'START_TRANSLATE', revisionId: nextRev, text: sourceText },
+      { type: 'SAVE_DRAFT' },
+      { type: 'START_TRANSLATE', revisionId, text: sourceText, bypassCache },
     );
   }
 
   private getContinuedSource(editorText: string, targetLang: LanguageCode): string | null {
-    const { viewMode, sourceText, translatedText } = this.state;
-    if (viewMode !== 'target' || !translatedText) return null;
+    if (!this.displayedTarget?.translatedText) return null;
+    const { sourceText, translatedText } = this.displayedTarget;
     const sourceBody = sourceText.trimEnd();
     const translatedBody = translatedText.trimEnd();
     if (editorText.startsWith(translatedText)) {
@@ -430,55 +367,20 @@ export class ComposeSessionMachine {
     return sourceStem + sourceText.slice(sourceBody.length) + suffix;
   }
 
-  private translateContinuation(sourceText: string, immediate: boolean): MachineResult {
-    const nextRev = this.state.revisionId + 1;
+  onRestoreDraft(draft: TranslationPair): MachineResult {
+    this.editorText = draft.sourceText;
+    this.displayedTarget = null;
     this.state = {
-      ...this.state,
-      viewMode: 'source',
-      sourceText,
-      translatedText: '',
-      manualTargetText: null,
-      targetEdited: false,
-      sourceModifiedSinceManualEdit: true,
-      pendingSwitch: immediate,
-      revisionId: nextRev,
-      status: immediate ? 'translating' : 'debouncing',
-      errorCode: null,
-      errorMessage: null,
+      ...createInitialSessionState(),
+      sourceText: draft.sourceText,
+      translatedText: draft.translatedText,
+      revisionId: this.state.revisionId + 1,
+      status: draft.translatedText ? 'ready' : 'idle',
+      history: this.state.history,
     };
     return this.result(
       { type: 'CLEAR_TIMERS' },
       { type: 'CANCEL_TRANSLATE' },
-      { type: 'WRITE_EDITOR', text: sourceText, targetMode: 'source' },
-      immediate
-        ? { type: 'START_TRANSLATE', revisionId: nextRev, text: sourceText }
-        : { type: 'SCHEDULE_DEBOUNCE', revisionId: nextRev },
-      { type: 'SAVE_DRAFT' },
-    );
-  }
-
-  onRestoreDraft(draft: {
-    sourceText: string;
-    translatedText: string;
-    manualTargetText?: string | null;
-  }): MachineResult {
-    const nextRev = this.state.revisionId + 1;
-    this.state = {
-      ...this.state,
-      viewMode: 'source',
-      sourceText: draft.sourceText,
-      translatedText: draft.translatedText,
-      manualTargetText: draft.manualTargetText ?? null,
-      targetEdited: Boolean(draft.manualTargetText),
-      sourceModifiedSinceManualEdit: false,
-      pendingSwitch: false,
-      revisionId: nextRev,
-      status: draft.translatedText ? 'ready' : 'idle',
-      errorCode: null,
-      errorMessage: null,
-    };
-    return this.result(
-      { type: 'CLEAR_TIMERS' },
       { type: 'WRITE_EDITOR', text: draft.sourceText, targetMode: 'source' },
     );
   }

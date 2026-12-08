@@ -176,31 +176,32 @@ describe('ComposeSessionMachine', () => {
     });
   });
 
-  it('preserves manual target edits across toggle unless source text is modified', () => {
+  it('restores the wording used for the most recent translation after a mid-sentence edit', () => {
     const machine = new ComposeSessionMachine();
-    const input = machine.onUserInput('感谢你的反馈', automaticInput);
-    machine.onDebounceElapsed(input.state.revisionId);
-    machine.onTranslateDone(input.state.revisionId, 'Thanks for your feedback.', {
-      autoFill: false,
+    const first = machine.onToggleHotkey('感谢你的反馈', 'en');
+    machine.onTranslateDone(first.state.revisionId, 'Thanks for your feedback.', { autoFill: false });
+    const edit = 'Thanks for 今天的 feedback.';
+    const draft = machine.onUserInput(edit, manualInput);
+    expect(draft.state.sourceText).toBe(edit);
+    expect(draft.state.translatedText).toBe('');
+    expect(draft.commands).toContainEqual({ type: 'SAVE_DRAFT' });
+    const next = machine.onToggleHotkey(edit, 'en');
+    expect(next.commands).toContainEqual({ type: 'START_TRANSLATE', text: edit, revisionId: next.state.revisionId });
+    machine.onTranslateDone(next.state.revisionId, "Thanks for today's feedback.", { autoFill: false });
+    expect(machine.onToggleHotkey("Thanks for today's feedback.", 'en').commands).toContainEqual({
+      type: 'WRITE_EDITOR', text: edit, targetMode: 'source',
     });
+  });
 
-    // Switch to target and tweak wording manually
-    machine.onToggleHotkey('感谢你的反馈', 'en');
-    const backToSource = machine.onToggleHotkey('Thank you so much for your feedback!', 'en');
-    expect(backToSource.state.manualTargetText).toBe('Thank you so much for your feedback!');
-
-    const backToTarget = machine.onToggleHotkey('感谢你的反馈', 'en');
-    expect(backToTarget.commands).toContainEqual({
-      type: 'WRITE_EDITOR',
-      text: 'Thank you so much for your feedback!',
-      targetMode: 'target',
+  it('recognizes the displayed translation again if the user undoes a rewrite', () => {
+    const machine = new ComposeSessionMachine();
+    const first = machine.onToggleHotkey('感谢你的反馈', 'en');
+    machine.onTranslateDone(first.state.revisionId, 'Thanks for your feedback.', { autoFill: false });
+    machine.onUserInput('Thanks!', manualInput);
+    machine.onUserInput('Thanks for your feedback.', manualInput);
+    expect(machine.onToggleHotkey('Thanks for your feedback.', 'en').commands).toContainEqual({
+      type: 'WRITE_EDITOR', text: '感谢你的反馈', targetMode: 'source',
     });
-
-    // Now edit Chinese -> should re-translate on hotkey instead of reusing stale manualTargetText
-    machine.onToggleHotkey('Thank you so much for your feedback!', 'en');
-    const applyNew = machine.onToggleHotkey('非常感谢你的宝贵建议', 'en');
-    expect(applyNew.state.status).toBe('translating');
-    expect(applyNew.commands.some((c) => c.type === 'START_TRANSLATE')).toBe(true);
   });
 
   it('handles auto-fill scheduling and rejects stale revision responses', () => {

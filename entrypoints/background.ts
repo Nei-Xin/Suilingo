@@ -141,7 +141,7 @@ export default defineBackground(() => {
               ...payload,
             });
 
-            const cached = cache.get(cacheKey);
+            const cached = payload.bypassCache ? undefined : cache.get(cacheKey);
             if (cached !== undefined) {
               done(cached, true);
               return;

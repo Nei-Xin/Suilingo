@@ -65,6 +65,18 @@ describe('DraftStore', () => {
     expect((await read('c'))?.sourceText).toBe('c');
   });
 
+  it('recovers the latest edit from an older draft as the source for the next translation', async () => {
+    const backend = new MemoryDraftBackend();
+    backend.data.chat = {
+      key: 'chat', sourceText: '上一条消息', translatedText: 'Previous message',
+      manualTargetText: '这次输入的新内容', updatedAt: Date.now(), url: 'https://example.com/',
+    };
+    const store = new DraftStore(backend);
+    expect(await store.dispatch({ type: 'DRAFT_GET', key: 'chat', ttlHours: 24 })).toMatchObject({
+      sourceText: '这次输入的新内容', translatedText: '', manualTargetText: null,
+    });
+  });
+
   it('caps total stored drafts at 50 keeping most recent ones', async () => {
     const backend = new MemoryDraftBackend();
     const store = new DraftStore(backend);

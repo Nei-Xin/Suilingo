@@ -93,6 +93,10 @@ export class DraftStore {
       await this.backend.setAll(cleaned);
       return null;
     }
+    // Older drafts stored edits beside the previous source/translation pair.
+    if (record.manualTargetText && record.manualTargetText !== record.translatedText) {
+      return { ...record, sourceText: record.manualTargetText, translatedText: '', manualTargetText: null };
+    }
     return record;
   }
 

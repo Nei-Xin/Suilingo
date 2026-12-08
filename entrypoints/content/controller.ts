@@ -73,7 +73,6 @@ interface FieldRuntime {
   activeHandle: ActiveTranslationHandle | null;
   isComposing: boolean;
   isProgrammaticWrite: boolean;
-  lastWrittenText: string | null;
   paragraphCache: ParagraphPair[];
   translationConfig: string;
   generation: number;
@@ -408,7 +407,6 @@ export class ContentController {
         activeHandle: null,
         isComposing: false,
         isProgrammaticWrite: false,
-        lastWrittenText: null,
         paragraphCache: [],
         translationConfig: this.translationConfig,
         generation: this.composeGeneration,
@@ -453,10 +451,9 @@ export class ContentController {
       if (fromDeep) return fromDeep;
     }
     if (event) {
-      const fromEvt = resolveEditorAdapter(getEventTargetElement(event));
-      if (fromEvt) return fromEvt;
+      return resolveEditorAdapter(getEventTargetElement(event));
     }
-    return this.activeAdapter;
+    return this.activeAdapter?.element.isConnected ? this.activeAdapter : null;
   }
 
   private onFocusIn = (e: FocusEvent): void => {
@@ -466,7 +463,7 @@ export class ContentController {
     const adapter = resolveEditorAdapter(targetEl) ?? resolveEditorAdapter(getDeepActiveElement());
     if (!adapter) return;
 
-    if (this.activeAdapter?.element !== adapter.element && this.pill.kind === 'draft') {
+    if (this.activeAdapter?.element !== adapter.element && (this.pill.kind === 'draft' || this.pill.toggleAction)) {
       this.availableDraft = null;
       this.hidePill();
     }
@@ -521,7 +518,7 @@ export class ContentController {
       if (active && this.activeAdapter && active === this.activeAdapter.element) return;
       if (!active || !resolveEditorAdapter(active)) {
         this.activeAdapter = null;
-        if (this.pill.kind === 'draft') {
+        if (this.pill.kind === 'draft' || this.pill.toggleAction) {
           this.availableDraft = null;
           this.hidePill();
         }
@@ -554,29 +551,25 @@ export class ContentController {
   private onInput = (event: Event): void => {
     const runtime = this.runtimeForInput(event);
     if (!runtime) return;
-    const text = runtime.adapter.readText();
-    // Echo-loop guard
     if (runtime.isProgrammaticWrite) return;
-    if (runtime.lastWrittenText !== null && text === runtime.lastWrittenText) {
-      return;
-    }
-    runtime.lastWrittenText = null;
 
     if (this.pill.kind === 'draft') {
       this.availableDraft = null;
       this.hidePill();
     }
 
-    this.processInput(runtime, text);
+    this.processInput(runtime, runtime.adapter.readText());
   };
 
   private processInput(runtime: FieldRuntime, text: string): void {
-    this.activeAdapter = runtime.adapter;
     const res = runtime.machine.onUserInput(text, {
       isComposing: runtime.isComposing,
       targetLang: this.settings.composeTargetLang,
       autoTranslate: false,
     });
+    if (this.activeAdapter?.element === runtime.adapter.element && this.pill.toggleAction && res.commands.length) {
+      this.hidePill();
+    }
     this.executeCommands(runtime, res.commands);
   }
 
@@ -657,7 +650,7 @@ export class ContentController {
         case 'SCHEDULE_AUTOFILL':
           break;
         case 'START_TRANSLATE':
-          this.runComposeTranslation(runtime, cmd.revisionId, cmd.text);
+          this.runComposeTranslation(runtime, cmd.revisionId, cmd.text, cmd.bypassCache);
           break;
         case 'WRITE_EDITOR':
           this.writeToEditorSafely(runtime, cmd.text, cmd.targetMode);
@@ -681,7 +674,6 @@ export class ContentController {
     targetMode: 'source' | 'target',
   ): void {
     runtime.isProgrammaticWrite = true;
-    runtime.lastWrittenText = text;
     let result;
     try {
       result = runtime.adapter.writeText(text);
@@ -691,12 +683,13 @@ export class ContentController {
 
     const translated = targetMode === 'target';
     if (result.ok) {
+      const displayed = runtime.adapter.readText();
+      if (translated && displayed !== text) runtime.machine.recordDisplayedTarget(displayed);
       if (translated) this.showPill({ kind: 'translated', message: '已翻译', toggleAction: 'to-source' }, 3000);
       else this.showPill({ kind: 'restored', message: '已还原', toggleAction: 'to-target' }, 2600);
       return;
     }
 
-    runtime.lastWrittenText = null;
     const label = translated ? '译文' : '原文';
     const offerCopy = () => this.showPill({ kind: 'toast', message: `写入受限，点击复制${label}`, copyText: text }, 8000);
     if (!navigator.clipboard?.writeText) return offerCopy();
@@ -710,14 +703,13 @@ export class ContentController {
     const st = runtime.machine.getState();
     if (!st.sourceText.trim() && !st.translatedText.trim()) return;
     const key = runtime.adapter.getFingerprint();
-    const ready = st.status === 'ready' && !st.sourceModifiedSinceManualEdit;
     void this.draftRequest({
       type: 'DRAFT_SAVE',
       record: {
         key,
         sourceText: st.sourceText,
-        translatedText: ready ? st.translatedText : '',
-        manualTargetText: ready ? st.manualTargetText : null,
+        translatedText: st.status === 'ready' ? st.translatedText : '',
+        manualTargetText: null,
         translationConfig: runtime.translationConfig,
         url: location.href,
       },
@@ -728,8 +720,9 @@ export class ContentController {
   private finishCompose(runtime: FieldRuntime, revisionId: number, text: string, expected: string): void {
     if (revisionId !== runtime.machine.getState().revisionId) return;
     this.translating.delete(runtime);
-    if (runtime.adapter.readText() !== expected) {
-      runtime.machine.invalidateTranslation();
+    const currentText = runtime.adapter.readText();
+    if (currentText !== expected) {
+      this.processInput(runtime, currentText);
       return;
     }
     if (resolveEditorAdapter(getDeepActiveElement())?.element !== runtime.adapter.element) {
@@ -744,13 +737,14 @@ export class ContentController {
     runtime: FieldRuntime,
     revisionId: number,
     fullSourceText: string,
+    bypassCache = false,
   ): void {
     runtime.activeHandle?.cancel();
     const expected = runtime.adapter.readText();
     this.translating.add(runtime);
     const targetLang = this.settings.composeTargetLang;
     const composeTone = getEffectiveComposeTone(this.settings);
-    const segments = diffParagraphChunks(runtime.paragraphCache, fullSourceText);
+    const segments = diffParagraphChunks(bypassCache ? [] : runtime.paragraphCache, fullSourceText);
     const dirtySegments = segments.filter((s) => s.dirty);
 
     const workingTexts = segments.map((s) => s.dirty ? '' : (s.cachedTranslation ?? s.source));
@@ -764,6 +758,7 @@ export class ContentController {
     }
 
     const onError = (code: TranslateErrorCode, message: string) => {
+      if (runtime.machine.getState().revisionId !== revisionId) return;
       runtime.activeHandle = null;
       this.translating.delete(runtime);
       runtime.machine.onTranslateError(revisionId, code, message);
@@ -776,12 +771,7 @@ export class ContentController {
     };
     let dirtyCursor = 0;
     const translateNextDirty = () => {
-      if (runtime.machine.getState().revisionId !== revisionId) {
-        if (this.pill.kind === 'translating') {
-          this.hidePill();
-        }
-        return;
-      }
+      if (runtime.machine.getState().revisionId !== revisionId) return;
 
       if (dirtyCursor >= dirtySegments.length) {
         const finalText = assemble();
@@ -804,6 +794,7 @@ export class ContentController {
           text: seg.source,
           targetLang,
           tone: composeTone,
+          bypassCache,
           contextBefore: segments[seg.index - 1]?.source,
           contextAfter: segments[seg.index + 1]?.source,
           domain: this.hostname,
@@ -857,7 +848,10 @@ export class ContentController {
     this.availableDraft = null;
     if (draft.key !== adapter.getFingerprint() || adapter.readText().trim()) return;
     const verified = draft.translationConfig === this.translationConfig;
-    const res = runtime.machine.onRestoreDraft(verified ? draft : { ...draft, translatedText: '', manualTargetText: null });
+    const res = runtime.machine.onRestoreDraft({
+      sourceText: draft.sourceText,
+      translatedText: verified ? draft.translatedText : '',
+    });
     this.executeCommands(runtime, res.commands);
     this.hidePill();
   };

@@ -19,6 +19,7 @@ export interface TranslateRequestPayload {
   text: string;
   targetLang: LanguageCode;
   tone?: ComposeTone;
+  bypassCache?: boolean;
   contextBefore?: string;
   contextAfter?: string;
   domain?: string;

@@ -71,6 +71,99 @@ describe('compose translation in a contenteditable editor', () => {
     expect(translate).toHaveBeenCalledTimes(2);
   });
 
+  it.each(['Enter', 'KeyT'])('uses the current wording for Alt+%s after a rewrite', (key) => {
+    type('我用不了这里的预付余额了。');
+    press('Enter');
+    finish('The pre-charged balance here is no longer usable by me.');
+
+    const rewrite = 'I can no longer use the prepaid balance here.';
+    type(rewrite);
+    press(key);
+    expect(translate.mock.lastCall?.[0].text).toBe(rewrite);
+    expect(editor.textContent).toBe(rewrite);
+    finish('I can no longer spend my prepaid balance here.');
+    press('Enter');
+    expect(editor.textContent).toBe(rewrite);
+  });
+
+  it('force-translates the visible text even when the same wording was just translated', () => {
+    type('余额不能用。');
+    press('Enter');
+    finish('My balance is unavailable.');
+    press('Enter');
+    press('KeyT');
+    expect(translate).toHaveBeenCalledTimes(2);
+    expect(translate.mock.lastCall?.[0]).toMatchObject({ text: '余额不能用。', bypassCache: true });
+    finish('I cannot use my balance.');
+    press('KeyT');
+    expect(translate.mock.lastCall?.[0].text).toBe('I cannot use my balance.');
+    finish('I am unable to use my balance.');
+    press('Enter');
+    expect(editor.textContent).toBe('I cannot use my balance.');
+  });
+
+  it('recognizes the translation as the rich editor actually displays it', () => {
+    type('十欧元');
+    press('Enter');
+    finish('10\u00a0€');
+    press('Enter');
+    expect(editor.textContent).toBe('十欧元');
+    expect(translate).toHaveBeenCalledOnce();
+  });
+
+  it('reads a replacement from a reused editor even if the site skipped the input event', () => {
+    type('上一条消息');
+    press('Enter');
+    finish('Previous message');
+    editor.textContent = '这是下一条消息';
+    press('Enter');
+    expect(translate.mock.lastCall?.[0].text).toBe('这是下一条消息');
+    finish('This is the next message');
+    controller.toggleComposeView();
+    expect(editor.textContent).toBe('这是下一条消息');
+
+    press('Enter');
+    editor.textContent = '';
+    press('Enter');
+    expect(editor.textContent).toBe('');
+  });
+
+  it('saves a silent edit as the current draft when an older translation arrives', () => {
+    vi.mocked(browser.runtime.sendMessage).mockResolvedValue(undefined);
+    const update = vi.mocked(browser.storage.onChanged.addListener).mock.lastCall![0];
+    update({ [STORAGE_KEYS.SETTINGS]: { newValue: { draftPersistenceEnabled: true } } }, 'local');
+    type('上一条消息');
+    press('Enter');
+    editor.textContent = '最新的消息';
+    finish('Previous message');
+    expect(editor.textContent).toBe('最新的消息');
+    expect(browser.runtime.sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({
+      type: 'DRAFT_SAVE', record: expect.objectContaining({ sourceText: '最新的消息', translatedText: '' }),
+    }));
+  });
+
+  it('keeps a continuation visible through cancellation and retries from the latest edit', () => {
+    type('你好');
+    press('Enter');
+    finish('Hello!');
+    type('Hello，');
+    type('Hello，余额用不了');
+    press('Enter');
+    expect(translate.mock.lastCall?.[0].text).toBe('你好，余额用不了');
+    expect(editor.textContent).toBe('Hello，余额用不了');
+    const stale = translate.mock.lastCall![1];
+    type('Hello，余额用不了吗？');
+    press('Enter');
+    expect(translate.mock.lastCall?.[0].text).toBe('你好，余额用不了吗？');
+    stale.onDone('Old result', false);
+    stale.onError('NETWORK_ERROR', 'stale error');
+    expect(controller.getSnapshot().pill.kind).toBe('translating');
+    expect(editor.textContent).toBe('Hello，余额用不了吗？');
+    finish('Hello, is my balance unusable?');
+    press('Enter');
+    expect(editor.textContent).toBe('你好，余额用不了吗？');
+  });
+
   it.each(['language', 'tone', 'model'])('refreshes both compose caches after a %s change', (change) => {
     type('你好');
     press('Enter');

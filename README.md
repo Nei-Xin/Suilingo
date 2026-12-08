@@ -41,7 +41,7 @@
 
 ### 方式一：下载预构建压缩包安装（推荐，无需配置开发环境）
 
-1. 前往本仓库 [Releases](https://github.com/Nei-Xin/Suilingo/releases) 页面下载最新的 `suilingo-*-chrome.zip`（例如 `suilingo-0.1.0-chrome.zip`；也可在 [Actions → Release Extension](https://github.com/Nei-Xin/Suilingo/actions/workflows/release.yml) 中下载最新构建产物）。
+1. 前往本仓库 [Releases](https://github.com/Nei-Xin/Suilingo/releases) 页面下载最新的 `suilingo-*-chrome.zip`（例如 `suilingo-0.1.1-chrome.zip`；也可在 [Actions → Release Extension](https://github.com/Nei-Xin/Suilingo/actions/workflows/release.yml) 中下载最新构建产物）。
 2. 将压缩包**解压**到本地固定目录（Chrome 运行期间会直接读取该目录，请勿放在临时下载目录后误删）。
 3. 打开 Google Chrome（或 Edge / Arc / Brave 等 Chromium 内核浏览器），地址栏访问 `chrome://extensions`。
 4. 开启右上角的 **「开发者模式」** 开关。
@@ -68,7 +68,7 @@ pnpm install
 pnpm build
 ```
 
-构建完成后，扩展产物位于项目根目录的 `.output/chrome-mv3/`（如需同时打包为可分发的 `.zip`，可执行 `pnpm zip` 生成 `.output/suilingo-0.1.0-chrome.zip`）。
+构建完成后，扩展产物位于项目根目录的 `.output/chrome-mv3/`（如需同时打包为可分发的 `.zip`，可执行 `pnpm zip` 生成 `.output/suilingo-0.1.1-chrome.zip`）。
 
 #### 3. 加载到 Chrome 浏览器
 
@@ -101,7 +101,8 @@ pnpm build
 2. **外语输入与发送前确认**：
    * 在聊天框、邮件正文或评论区直接输入中文。
    * 按下 **`⌥ Enter`**，文本会原地替换为目标语言，右下角出现紧凑状态胶囊 `已翻译`。
-   * 发送前如果想修改中文原稿，再按一次 **`⌥ Enter`**（或点胶囊上的「还原」）即可秒回原文；如果在译文后继续追加了中文，再按 **`⌥ Enter`** 会自动合并上下文重译整句。
+   * 译文保持原样时，再按 **`⌥ Enter`** 或点「还原」，会回到本次翻译的原文。在译文末尾追加中文，再按 **`⌥ Enter`** 会把原文和新增内容合起来重译。
+   * 如果直接改写译文或整段换成新消息，**`⌥ Enter`** 会翻译输入框里的最新文字。想对当前措辞再翻译一次，可以按 **`⌥ T`**。
    * 工具**永远不会替你点击发送**，所有内容最终由你确认后发出。
 
 ---
@@ -120,10 +121,10 @@ pnpm test        # 运行全部 Vitest 单元测试
 
 ### 打包与发布新版本（维护者）
 
-* **本地手动打包**：运行 `pnpm zip`，产物将输出到 `.output/suilingo-0.1.0-chrome.zip`（版本号与 `package.json` 一致），可直接分发给用户解压安装，或上传至 Chrome 应用商店。
+* **本地手动打包**：运行 `pnpm zip`，产物将输出到 `.output/suilingo-0.1.1-chrome.zip`（版本号与 `package.json` 一致），可直接分发给用户解压安装，或上传至 Chrome 应用商店。
 * **GitHub Actions 自动发布**：
   1. 同步更新 `package.json` 与 `wxt.config.ts` 中的 `version` 并提交。
-  2. 推送带 `v` 前缀的版本标签（如 `git tag v0.1.0 && git push origin v0.1.0`），`.github/workflows/release.yml` 会自动执行类型检查、单元测试、`pnpm zip` 打包，并将 `.zip` 附件发布到 GitHub **Releases**。
+  2. 推送带 `v` 前缀的版本标签（如 `git tag v0.1.1 && git push origin v0.1.1`），`.github/workflows/release.yml` 会自动执行类型检查、单元测试、`pnpm zip` 打包，并将 `.zip` 附件发布到 GitHub **Releases**。
   3. 如需在不打标签时临时打包测试，可在仓库 **Actions → Release Extension → Run workflow** 手动触发，从 workflow 产物下载 `suilingo-chrome-extension`。
 
 ### 目录结构
