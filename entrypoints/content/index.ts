@@ -32,7 +32,8 @@ export default defineContentScript({
       },
     });
 
+    if (ctx.isInvalid) return;
     await controller.init();
-    ui.mount();
+    if (ctx.isValid) ui.mount();
   },
 });

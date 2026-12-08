@@ -8,6 +8,10 @@ import type {
 
 export const TRANSLATE_PORT_NAME = 'suilingo-translate';
 
+export const TRANSLATION_FIRST_RESPONSE_MS = 60_000;
+export const TRANSLATION_STREAM_IDLE_MS = 30_000;
+export const TRANSLATION_HEARTBEAT_MS = 10_000;
+
 export interface TranslateRequestPayload {
   requestId: string;
   mode: 'reading' | 'compose';
@@ -24,6 +28,7 @@ export type PortRequest =
   | { type: 'TRANSLATE_CANCEL'; requestId: string };
 
 export type PortResponse =
+  | { type: 'TRANSLATE_PENDING'; requestId: string }
   | { type: 'TRANSLATE_CHUNK'; requestId: string; delta: string; fullText: string }
   | { type: 'TRANSLATE_DONE'; requestId: string; fullText: string; cached: boolean }
   | { type: 'TRANSLATE_ERROR'; requestId: string; code: TranslateErrorCode; message: string };

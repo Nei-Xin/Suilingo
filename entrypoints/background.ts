@@ -4,6 +4,9 @@ import { buildTranslationCacheKey, LruCache } from '@/core/cache';
 import { getProvider, isLocalBaseUrl, ProviderError } from '@/providers';
 import {
   TRANSLATE_PORT_NAME,
+  TRANSLATION_FIRST_RESPONSE_MS,
+  TRANSLATION_STREAM_IDLE_MS,
+  TRANSLATION_HEARTBEAT_MS,
   type PortRequest,
   type PortResponse,
   type RuntimeMessage,
@@ -14,7 +17,16 @@ import type { ProviderProfile, ProviderStatus } from '@/shared/types';
 
 export default defineBackground(() => {
   const cache = new LruCache<string>(500);
-  const controllers = new Map<string, AbortController>();
+  browser.runtime.onInstalled.addListener(async ({ reason }) => {
+    if (reason !== 'install' && reason !== 'update') return;
+    const tabs = await browser.tabs.query({ url: ['http://*/*', 'https://*/*'], discarded: false });
+    await Promise.allSettled(tabs.flatMap(({ id }) => id === undefined ? [] : [
+      browser.scripting.executeScript({
+        target: { tabId: id, allFrames: true },
+        files: ['/content-scripts/content.js'],
+      }),
+    ]));
+  });
 
   function selectProfile(
     mode: 'reading' | 'compose',
@@ -33,7 +45,7 @@ export default defineBackground(() => {
   browser.runtime.onConnect.addListener((port) => {
     if (port.name !== TRANSLATE_PORT_NAME) return;
 
-    const portRequestIds = new Set<string>();
+    const controllers = new Map<string, AbortController>();
     let disconnected = false;
 
     const safePost = (msg: PortResponse) => {
@@ -47,14 +59,8 @@ export default defineBackground(() => {
 
     port.onDisconnect.addListener(() => {
       disconnected = true;
-      for (const reqId of portRequestIds) {
-        const ctrl = controllers.get(reqId);
-        if (ctrl) {
-          ctrl.abort();
-          controllers.delete(reqId);
-        }
-      }
-      portRequestIds.clear();
+      for (const controller of controllers.values()) controller.abort();
+      controllers.clear();
     });
 
     port.onMessage.addListener((rawMsg) => {
@@ -65,7 +71,6 @@ export default defineBackground(() => {
           ctrl.abort();
           controllers.delete(msg.requestId);
         }
-        portRequestIds.delete(msg.requestId);
         return;
       }
 
@@ -78,21 +83,28 @@ export default defineBackground(() => {
 
         const controller = new AbortController();
         controllers.set(requestId, controller);
-        portRequestIds.add(requestId);
 
         void (async () => {
-          let timedOut = false;
-          let timeoutId: ReturnType<typeof setTimeout> | null = null;
-          const resetTimeout = () => {
-            if (timeoutId !== null) clearTimeout(timeoutId);
-            timeoutId = setTimeout(() => {
-              timedOut = true;
-              controller.abort();
-            }, 25_000);
+          const heartbeat = () => safePost({ type: 'TRANSLATE_PENDING', requestId });
+          heartbeat();
+          const heartbeatId = setInterval(heartbeat, TRANSLATION_HEARTBEAT_MS);
+          const expire = (message: string) => {
+            if (controller.signal.aborted) return;
+            safePost({ type: 'TRANSLATE_ERROR', requestId, code: 'NETWORK_ERROR', message });
+            controller.abort();
           };
+          let timeoutId = setTimeout(
+            () => expire('等待翻译服务返回首段译文超时，请重试或在扩展设置中测试连接'),
+            TRANSLATION_FIRST_RESPONSE_MS,
+          );
+          controller.signal.addEventListener('abort', () => {
+            clearTimeout(timeoutId);
+            clearInterval(heartbeatId);
+          }, { once: true });
 
           try {
             const secrets = await getSecrets();
+            if (controller.signal.aborted) return;
             const profile = selectProfile(payload.mode, secrets);
 
             if (!hasCredentials(profile)) {
@@ -127,7 +139,6 @@ export default defineBackground(() => {
               return;
             }
 
-            resetTimeout();
             const provider = getProvider(profile.type);
             const result = await provider.translateStream(
               profile,
@@ -142,7 +153,9 @@ export default defineBackground(() => {
               },
               {
                 onDelta: (delta, fullText) => {
-                  resetTimeout();
+                  if (controller.signal.aborted) return;
+                  clearTimeout(timeoutId);
+                  timeoutId = setTimeout(() => expire('译文传输中断超时，请重试'), TRANSLATION_STREAM_IDLE_MS);
                   safePost({
                     type: 'TRANSLATE_CHUNK',
                     requestId,
@@ -166,15 +179,6 @@ export default defineBackground(() => {
               });
             }
           } catch (err) {
-            if (timedOut) {
-              safePost({
-                type: 'TRANSLATE_ERROR',
-                requestId,
-                code: 'NETWORK_ERROR',
-                message: '翻译请求超时，请检查网络或 API 配置',
-              });
-              return;
-            }
             if (controller.signal.aborted) return;
             if (err instanceof ProviderError) {
               if (err.code === 'ABORTED') return;
@@ -193,9 +197,9 @@ export default defineBackground(() => {
               });
             }
           } finally {
-            if (timeoutId !== null) clearTimeout(timeoutId);
-            controllers.delete(requestId);
-            portRequestIds.delete(requestId);
+            clearTimeout(timeoutId);
+            clearInterval(heartbeatId);
+            if (controllers.get(requestId) === controller) controllers.delete(requestId);
           }
         })();
       }
@@ -230,7 +234,7 @@ export default defineBackground(() => {
 
     if (msg.type === 'TEST_PROVIDER') {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 15000);
+      const timeout = setTimeout(() => controller.abort(), TRANSLATION_FIRST_RESPONSE_MS);
       void getProvider(msg.profile.type)
         .testConnection(msg.profile, controller.signal)
         .then((res) => {
@@ -245,8 +249,8 @@ export default defineBackground(() => {
           const code = err instanceof ProviderError ? err.code : 'PROVIDER_ERROR';
           const out: TestProviderResponse = {
             ok: false,
-            code,
-            message: (err as Error)?.message ?? '连接失败',
+            code: controller.signal.aborted ? 'NETWORK_ERROR' : code,
+            message: controller.signal.aborted ? '测试连接超时，请检查网络和模型配置' : (err as Error)?.message ?? '连接失败',
           };
           sendResponse(out);
         })

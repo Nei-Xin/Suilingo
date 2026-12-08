@@ -17,8 +17,6 @@ export interface SessionState {
   targetEdited: boolean;
   sourceModifiedSinceManualEdit: boolean;
   pendingSwitch: boolean;
-  mixedInputDetected: boolean;
-  mixedInputExtra: string;
   revisionId: number;
   errorMessage: string | null;
   errorCode: TranslateErrorCode | null;
@@ -41,6 +39,8 @@ export interface MachineResult {
 }
 
 const MAX_HISTORY = 10;
+const TRAILING_SENTENCE_PUNCTUATION = /[\p{Terminal_Punctuation}…]+$/u;
+const LEADING_SENTENCE_PUNCTUATION = /^[\p{Terminal_Punctuation}…]/u;
 
 export function createInitialSessionState(): SessionState {
   return {
@@ -52,8 +52,6 @@ export function createInitialSessionState(): SessionState {
     targetEdited: false,
     sourceModifiedSinceManualEdit: false,
     pendingSwitch: false,
-    mixedInputDetected: false,
-    mixedInputExtra: '',
     revisionId: 0,
     errorMessage: null,
     errorCode: null,
@@ -128,8 +126,6 @@ export class ComposeSessionMachine {
           sourceText: text,
           sourceModifiedSinceManualEdit: true,
           pendingSwitch: false,
-          mixedInputDetected: false,
-          mixedInputExtra: '',
           status: 'idle',
           revisionId: nextRev,
           errorCode: null,
@@ -154,8 +150,6 @@ export class ComposeSessionMachine {
           targetEdited: false,
           sourceModifiedSinceManualEdit: true,
           pendingSwitch: false,
-          mixedInputDetected: false,
-          mixedInputExtra: '',
           status: 'idle',
           errorCode: null,
           errorMessage: null,
@@ -172,8 +166,6 @@ export class ComposeSessionMachine {
         sourceText: text,
         sourceModifiedSinceManualEdit: true,
         pendingSwitch: false,
-        mixedInputDetected: false,
-        mixedInputExtra: '',
         status: 'debouncing',
         revisionId: nextRev,
         errorCode: null,
@@ -208,18 +200,15 @@ export class ComposeSessionMachine {
       };
     }
 
-    if (text === this.state.translatedText || text === this.state.manualTargetText) {
-      return { state: this.state, commands: [] };
+    if (autoTranslate) {
+      const continuedSource = this.getContinuedSource(text, opts.targetLang);
+      if (continuedSource !== null) {
+        return this.translateContinuation(continuedSource, false);
+      }
     }
 
-    let mixedInputDetected = false;
-    let mixedInputExtra = '';
-    if (this.state.translatedText && text.startsWith(this.state.translatedText)) {
-      const suffix = text.slice(this.state.translatedText.length);
-      if (suffix.trim() && shouldTriggerCompose(suffix, opts.targetLang)) {
-        mixedInputDetected = true;
-        mixedInputExtra = suffix;
-      }
+    if (text === this.state.translatedText || text === this.state.manualTargetText) {
+      return { state: this.state, commands: [] };
     }
 
     this.state = {
@@ -227,8 +216,6 @@ export class ComposeSessionMachine {
       targetEdited: true,
       manualTargetText: text,
       sourceModifiedSinceManualEdit: false,
-      mixedInputDetected,
-      mixedInputExtra,
     };
 
     return {
@@ -360,6 +347,22 @@ export class ComposeSessionMachine {
     };
   }
 
+  onCancelTranslation(): MachineResult {
+    if (this.state.status === 'translating' || this.state.status === 'debouncing') {
+      this.state = {
+        ...this.state,
+        revisionId: this.state.revisionId + 1,
+        status: 'idle',
+        pendingSwitch: false,
+        translatedText: '',
+      };
+    }
+    return {
+      state: this.state,
+      commands: [{ type: 'CLEAR_TIMERS' }, { type: 'CANCEL_TRANSLATE' }],
+    };
+  }
+
   onTranslateError(
     revisionId: number,
     code: TranslateErrorCode,
@@ -379,9 +382,9 @@ export class ComposeSessionMachine {
     return { state: this.state, commands: [] };
   }
 
-  onToggleHotkey(currentEditorText?: string): MachineResult {
+  onToggleHotkey(currentEditorText: string, targetLang: LanguageCode): MachineResult {
     if (this.state.viewMode === 'source') {
-      const liveText = currentEditorText ?? this.state.sourceText;
+      const liveText = currentEditorText;
       if (!liveText.trim()) {
         return { state: this.state, commands: [] };
       }
@@ -410,8 +413,6 @@ export class ComposeSessionMachine {
           ...this.state,
           viewMode: 'target',
           pendingSwitch: false,
-          mixedInputDetected: false,
-          mixedInputExtra: '',
         };
         return {
           state: this.state,
@@ -455,13 +456,17 @@ export class ComposeSessionMachine {
       };
     }
 
-    // viewMode === 'target' -> restore original source immediately
+    const continuedSource = this.getContinuedSource(currentEditorText, targetLang);
+    if (continuedSource !== null) {
+      return this.translateContinuation(continuedSource, true);
+    }
+
+    // Restore the original and keep manual edits in the target language.
     let manualTargetText = this.state.manualTargetText;
     let targetEdited = this.state.targetEdited;
     let sourceModifiedSinceManualEdit = this.state.sourceModifiedSinceManualEdit;
 
     if (
-      currentEditorText !== undefined &&
       currentEditorText.trim() &&
       currentEditorText !== this.state.translatedText
     ) {
@@ -477,8 +482,6 @@ export class ComposeSessionMachine {
       targetEdited,
       sourceModifiedSinceManualEdit,
       pendingSwitch: false,
-      mixedInputDetected: false,
-      mixedInputExtra: '',
     };
     return {
       state: this.state,
@@ -490,11 +493,15 @@ export class ComposeSessionMachine {
     };
   }
 
-  onForceTranslate(text: string): MachineResult {
+  onForceTranslate(text: string, targetLang: LanguageCode): MachineResult {
     const trimmed = text.trim();
     if (!trimmed) return { state: this.state, commands: [] };
 
     const nextRev = this.state.revisionId + 1;
+    const continuedSource = this.getContinuedSource(text, targetLang);
+    if (continuedSource !== null) {
+      return this.translateContinuation(continuedSource, true);
+    }
     const sourceText = this.state.viewMode === 'source' ? text : this.state.sourceText;
     this.state = {
       ...this.state,
@@ -515,29 +522,48 @@ export class ComposeSessionMachine {
     };
   }
 
-  onMergeMixedInput(): MachineResult {
-    if (!this.state.mixedInputDetected || !this.state.mixedInputExtra.trim()) {
-      return { state: this.state, commands: [] };
+  private getContinuedSource(editorText: string, targetLang: LanguageCode): string | null {
+    const { viewMode, sourceText, translatedText } = this.state;
+    if (viewMode !== 'target' || !translatedText) return null;
+    const sourceBody = sourceText.trimEnd();
+    const translatedBody = translatedText.trimEnd();
+    if (editorText.startsWith(translatedText)) {
+      const suffix = editorText.slice(translatedText.length);
+      if (!shouldTriggerCompose(suffix, targetLang)) return null;
+      if (
+        TRAILING_SENTENCE_PUNCTUATION.test(sourceBody) ||
+        LEADING_SENTENCE_PUNCTUATION.test(suffix.trimStart())
+      ) {
+        return sourceText + suffix;
+      }
+      // A mark supplied by the translator is now a visible separator between clauses.
+      const separator = translatedBody.match(TRAILING_SENTENCE_PUNCTUATION)?.[0] ?? '';
+      return sourceBody + separator + sourceText.slice(sourceBody.length) + suffix;
     }
-    const extra = this.state.mixedInputExtra.trimStart();
-    const needsSpace =
-      Boolean(this.state.sourceText) &&
-      !/\s$/.test(this.state.sourceText) &&
-      (/^\s/.test(this.state.mixedInputExtra) || /[A-Za-z0-9]$/.test(this.state.sourceText));
-    const merged = `${this.state.sourceText}${needsSpace ? ' ' : ''}${extra}`;
+
+    // A continuation can replace the translation's final punctuation, e.g. "Hello!" → "Hello，…".
+    const stem = translatedBody.replace(TRAILING_SENTENCE_PUNCTUATION, '');
+    if (!stem || stem === translatedText || !editorText.startsWith(stem)) return null;
+    const suffix = editorText.slice(stem.length);
+    if (!shouldTriggerCompose(suffix, targetLang)) return null;
+    if (!LEADING_SENTENCE_PUNCTUATION.test(suffix.trimStart())) return sourceText + suffix;
+    const sourceStem = sourceBody.replace(TRAILING_SENTENCE_PUNCTUATION, '');
+    return sourceStem + sourceText.slice(sourceBody.length) + suffix;
+  }
+
+  private translateContinuation(sourceText: string, immediate: boolean): MachineResult {
     const nextRev = this.state.revisionId + 1;
     this.state = {
       ...this.state,
       viewMode: 'source',
-      sourceText: merged,
+      sourceText,
+      translatedText: '',
       manualTargetText: null,
       targetEdited: false,
       sourceModifiedSinceManualEdit: true,
-      mixedInputDetected: false,
-      mixedInputExtra: '',
-      pendingSwitch: false,
+      pendingSwitch: immediate,
       revisionId: nextRev,
-      status: 'debouncing',
+      status: immediate ? 'translating' : 'debouncing',
       errorCode: null,
       errorMessage: null,
     };
@@ -546,8 +572,10 @@ export class ComposeSessionMachine {
       commands: [
         { type: 'CLEAR_TIMERS' },
         { type: 'CANCEL_TRANSLATE' },
-        { type: 'WRITE_EDITOR', text: merged, targetMode: 'source' },
-        { type: 'SCHEDULE_DEBOUNCE', revisionId: nextRev },
+        { type: 'WRITE_EDITOR', text: sourceText, targetMode: 'source' },
+        immediate
+          ? { type: 'START_TRANSLATE', revisionId: nextRev, text: sourceText }
+          : { type: 'SCHEDULE_DEBOUNCE', revisionId: nextRev },
         { type: 'SAVE_DRAFT' },
       ],
     };
@@ -568,8 +596,6 @@ export class ComposeSessionMachine {
       targetEdited: Boolean(draft.manualTargetText),
       sourceModifiedSinceManualEdit: false,
       pendingSwitch: false,
-      mixedInputDetected: false,
-      mixedInputExtra: '',
       revisionId: nextRev,
       status: draft.translatedText ? 'ready' : 'idle',
       errorCode: null,

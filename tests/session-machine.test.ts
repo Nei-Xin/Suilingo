@@ -15,7 +15,7 @@ describe('ComposeSessionMachine', () => {
     expect(typing.commands.some((c) => c.type === 'START_TRANSLATE')).toBe(false);
 
     // First hotkey press: translate immediately and mark pendingSwitch
-    const firstPress = machine.onToggleHotkey('明天下午三点开会');
+    const firstPress = machine.onToggleHotkey('明天下午三点开会', 'en');
     expect(firstPress.state.status).toBe('translating');
     expect(firstPress.state.pendingSwitch).toBe(true);
     const rev = firstPress.state.revisionId;
@@ -36,7 +36,7 @@ describe('ComposeSessionMachine', () => {
     });
 
     // Second hotkey press: restore original immediately (0 API calls)
-    const secondPress = machine.onToggleHotkey('Meeting tomorrow at 3 PM.');
+    const secondPress = machine.onToggleHotkey('Meeting tomorrow at 3 PM.', 'en');
     expect(secondPress.state.viewMode).toBe('source');
     expect(secondPress.commands).toEqual([
       { type: 'CLEAR_TIMERS' },
@@ -45,7 +45,7 @@ describe('ComposeSessionMachine', () => {
     ]);
 
     // Third hotkey press without editing source: restore cached translation immediately (0 API calls)
-    const thirdPress = machine.onToggleHotkey('明天下午三点开会');
+    const thirdPress = machine.onToggleHotkey('明天下午三点开会', 'en');
     expect(thirdPress.state.viewMode).toBe('target');
     expect(thirdPress.commands).toEqual([
       { type: 'CLEAR_TIMERS' },
@@ -72,6 +72,38 @@ describe('ComposeSessionMachine', () => {
     expect(res2.commands.some((c) => c.type === 'SCHEDULE_DEBOUNCE')).toBe(true);
   });
 
+  it('automatically translates a continuation after IME commit and keeps line breaks', () => {
+    const machine = new ComposeSessionMachine();
+    const first = machine.onToggleHotkey('你好', 'en');
+    machine.onTranslateDone(first.state.revisionId, 'Hello!', { autoFill: true });
+    const options = { targetLang: 'en', autoTranslate: true } as const;
+    machine.onUserInput('Hello，hao', { ...options, isComposing: true });
+    expect(machine.getState().viewMode).toBe('target');
+    const edit = machine.onCompositionEnd('Hello，\n好像解决了', options);
+    expect(edit.state.sourceText).toBe('你好，\n好像解决了');
+    const rev = edit.state.revisionId;
+    expect(edit.commands).toContainEqual({ type: 'SCHEDULE_DEBOUNCE', revisionId: rev });
+    expect(machine.onDebounceElapsed(rev).commands).toContainEqual({
+      type: 'START_TRANSLATE', revisionId: rev, text: '你好，\n好像解决了',
+    });
+    machine.onTranslateDone(rev, 'Hello,\nit seems fixed.', { autoFill: true });
+    expect(machine.onAutoFillElapsed(rev).commands).toContainEqual({
+      type: 'WRITE_EDITOR', text: 'Hello,\nit seems fixed.', targetMode: 'target',
+    });
+  });
+
+  it.each([
+    ['你好！', 'Hello!', 'Hello!看起来不错', '你好！看起来不错'],
+    ['你好！', 'Hello!', 'Hello，\n看起来不错', '你好，\n看起来不错'],
+    ['你好', 'Hello', 'Hello看起来不错', '你好看起来不错'],
+    ['你好', 'Hello!', 'Hello!，看起来不错', '你好，看起来不错'],
+  ])('merges the punctuation in %s and %s when editing to %s', (source, translation, edit, expected) => {
+    const machine = new ComposeSessionMachine();
+    const first = machine.onToggleHotkey(source, 'en');
+    machine.onTranslateDone(first.state.revisionId, translation, { autoFill: false });
+    expect(machine.onToggleHotkey(edit, 'en').state.sourceText).toBe(expected);
+  });
+
   it('toggles smoothly between source and translation when debounce already finished', () => {
     const machine = new ComposeSessionMachine();
     const input = machine.onUserInput('请帮我确认会议时间', {
@@ -91,7 +123,7 @@ describe('ComposeSessionMachine', () => {
     expect(done.state.viewMode).toBe('source');
 
     // First hotkey press: source -> target
-    const toTarget = machine.onToggleHotkey('请帮我确认会议时间');
+    const toTarget = machine.onToggleHotkey('请帮我确认会议时间', 'en');
     expect(toTarget.state.viewMode).toBe('target');
     expect(toTarget.commands).toContainEqual({
       type: 'WRITE_EDITOR',
@@ -100,7 +132,7 @@ describe('ComposeSessionMachine', () => {
     });
 
     // Second hotkey press: target -> source
-    const backToSource = machine.onToggleHotkey('Please help confirm the meeting time.');
+    const backToSource = machine.onToggleHotkey('Please help confirm the meeting time.', 'en');
     expect(backToSource.state.viewMode).toBe('source');
     expect(backToSource.commands).toContainEqual({
       type: 'WRITE_EDITOR',
@@ -118,7 +150,7 @@ describe('ComposeSessionMachine', () => {
     });
     const rev = input.state.revisionId;
 
-    const earlyToggle = machine.onToggleHotkey('明天下午三点见');
+    const earlyToggle = machine.onToggleHotkey('明天下午三点见', 'en');
     expect(earlyToggle.state.pendingSwitch).toBe(true);
     expect(earlyToggle.state.status).toBe('translating');
     expect(earlyToggle.commands).toContainEqual({
@@ -152,11 +184,11 @@ describe('ComposeSessionMachine', () => {
     });
 
     // Switch to target and tweak wording manually
-    machine.onToggleHotkey('感谢你的反馈');
-    const backToSource = machine.onToggleHotkey('Thank you so much for your feedback!');
+    machine.onToggleHotkey('感谢你的反馈', 'en');
+    const backToSource = machine.onToggleHotkey('Thank you so much for your feedback!', 'en');
     expect(backToSource.state.manualTargetText).toBe('Thank you so much for your feedback!');
 
-    const backToTarget = machine.onToggleHotkey('感谢你的反馈');
+    const backToTarget = machine.onToggleHotkey('感谢你的反馈', 'en');
     expect(backToTarget.commands).toContainEqual({
       type: 'WRITE_EDITOR',
       text: 'Thank you so much for your feedback!',
@@ -164,8 +196,8 @@ describe('ComposeSessionMachine', () => {
     });
 
     // Now edit Chinese -> should re-translate on hotkey instead of reusing stale manualTargetText
-    machine.onToggleHotkey('Thank you so much for your feedback!');
-    const applyNew = machine.onToggleHotkey('非常感谢你的宝贵建议');
+    machine.onToggleHotkey('Thank you so much for your feedback!', 'en');
+    const applyNew = machine.onToggleHotkey('非常感谢你的宝贵建议', 'en');
     expect(applyNew.state.status).toBe('translating');
     expect(applyNew.commands.some((c) => c.type === 'START_TRANSLATE')).toBe(true);
   });
@@ -211,7 +243,7 @@ describe('ComposeSessionMachine', () => {
       targetLang: 'en',
       autoTranslate: false,
     });
-    const toggled = machine.onToggleHotkey('已收到，马上处理');
+    const toggled = machine.onToggleHotkey('已收到，马上处理', 'en');
     machine.onTranslateDone(toggled.state.revisionId, 'Received, handling it right away.', {
       autoFill: false,
     });

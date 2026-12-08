@@ -136,6 +136,7 @@ export class ContentController {
 
   async init(): Promise<void> {
     this.settings = await getSettings();
+    if (this.destroyed) return;
     this.reading.showOriginal = this.settings.readingShowOriginal;
     this.reading.targetLang = this.effectiveSite.readingTargetLang;
 
@@ -162,6 +163,7 @@ export class ContentController {
   }
 
   destroy(): void {
+    this.clearAllActiveComposeTimers();
     this.destroyed = true;
     this.unsubscribeSettings?.();
     this.readingHandle?.cancel();
@@ -270,6 +272,7 @@ export class ContentController {
     if (this.settings.readingTrigger === 'hotkey') return;
 
     window.setTimeout(() => {
+      if (this.destroyed) return;
       const info = this.getSelectionInfo();
       if (!info) return;
 
@@ -433,8 +436,7 @@ export class ContentController {
     if (!this.activeAdapter) return;
     const rt = this.fields.get(this.activeAdapter.element);
     if (rt) {
-      this.clearRuntimeTimers(rt);
-      rt.activeHandle?.cancel();
+      this.executeCommands(rt, rt.machine.onCancelTranslation().commands);
     }
   }
 
@@ -517,7 +519,7 @@ export class ContentController {
     if (!adapter) return;
     const runtime = this.getOrCreateRuntime(adapter);
     runtime.isComposing = true;
-    this.clearRuntimeTimers(runtime);
+    this.executeCommands(runtime, runtime.machine.onCancelTranslation().commands);
   };
 
   private onCompositionEnd = (e: CompositionEvent): void => {
@@ -568,7 +570,7 @@ export class ContentController {
   };
 
   private onKeyDown = (e: KeyboardEvent): void => {
-    if (!this.isFeatureActive()) return;
+    if (!this.isFeatureActive() || e.isComposing) return;
     const { hotkeys } = this.settings;
 
     if (e.code === 'Escape') {
@@ -638,12 +640,13 @@ export class ContentController {
       e.stopPropagation();
       e.stopImmediatePropagation();
 
-      const res = runtime.machine.onToggleHotkey(currentText);
+      const res = runtime.machine.onToggleHotkey(currentText, this.effectiveSite.composeTargetLang);
       this.executeCommands(runtime, res.commands);
     }
   };
 
   private executeCommands(runtime: FieldRuntime, commands: SessionCommand[]): void {
+    if (this.destroyed) return;
     for (const cmd of commands) {
       switch (cmd.type) {
         case 'CLEAR_TIMERS':
@@ -695,13 +698,12 @@ export class ContentController {
   ): void {
     runtime.isProgrammaticWrite = true;
     runtime.lastWrittenText = text;
-    const result = runtime.adapter.writeText(text);
-
-    queueMicrotask(() => {
-      window.requestAnimationFrame(() => {
-        runtime.isProgrammaticWrite = false;
-      });
-    });
+    let result;
+    try {
+      result = runtime.adapter.writeText(text);
+    } finally {
+      runtime.isProgrammaticWrite = false;
+    }
 
     if (!result.ok) {
       runtime.lastWrittenText = null;
@@ -850,6 +852,7 @@ export class ContentController {
           translated: workingTexts[idx] ?? s.source,
         }));
         runtime.activeHandle = null;
+        if (this.pill.kind === 'translating') this.hidePill();
         const res = runtime.machine.onTranslateDone(revisionId, finalText, {
           autoFill: site.composeAutoFill,
         });
@@ -950,7 +953,7 @@ export class ContentController {
     const adapter = this.resolveLiveAdapter();
     if (!adapter) return;
     const runtime = this.getOrCreateRuntime(adapter);
-    const res = runtime.machine.onToggleHotkey(adapter.readText());
+    const res = runtime.machine.onToggleHotkey(adapter.readText(), this.effectiveSite.composeTargetLang);
     this.executeCommands(runtime, res.commands);
   };
 
@@ -958,11 +961,7 @@ export class ContentController {
     const adapter = adapterOverride ?? this.resolveLiveAdapter();
     if (!adapter) return;
     const runtime = this.getOrCreateRuntime(adapter);
-    const text =
-      runtime.machine.getState().viewMode === 'source'
-        ? adapter.readText()
-        : runtime.machine.getState().sourceText;
-    const res = runtime.machine.onForceTranslate(text);
+    const res = runtime.machine.onForceTranslate(adapter.readText(), this.effectiveSite.composeTargetLang);
     this.executeCommands(runtime, res.commands);
   };
 

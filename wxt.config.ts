@@ -16,7 +16,7 @@ export default defineConfig({
     name: 'SuiLingo',
     description: '页面内划词阅读翻译与实时外语表达助手：单快捷键在原文与译文间无缝切换',
     version: '0.1.0',
-    permissions: ['storage'],
+    permissions: ['storage', 'scripting'],
     host_permissions: ['http://*/*', 'https://*/*'],
     icons: {
       16: 'icon/16.png',

@@ -51,7 +51,9 @@ export function subscribeSettings(callback: (settings: UserSettings) => void): (
     }
   };
   browser.storage.onChanged.addListener(listener);
-  return () => browser.storage.onChanged.removeListener(listener);
+  return () => {
+    if (browser.runtime?.id) browser.storage.onChanged.removeListener(listener);
+  };
 }
 
 export interface EffectiveSiteConfig {
