@@ -44,6 +44,8 @@ export class LruCache<V> {
 
 export interface CacheKeyParams {
   providerType: ProviderType;
+  baseUrl?: string;
+  domain?: string;
   model: string;
   mode: 'reading' | 'compose';
   targetLang: LanguageCode;
@@ -69,6 +71,8 @@ function stableHash(input: string): string {
 export function buildTranslationCacheKey(params: CacheKeyParams): string {
   return [
     params.providerType,
+    stableHash(params.baseUrl ?? ''),
+    stableHash(params.domain ?? ''),
     params.model,
     params.mode,
     params.targetLang,

@@ -50,6 +50,21 @@ describe('DraftStore', () => {
     expect(expired).toBeNull();
   });
 
+  it('serializes requests from different fields including removal and following reads', async () => {
+    const store = new DraftStore(new MemoryDraftBackend());
+    const save = (key: string) => store.dispatch({
+      type: 'DRAFT_SAVE', ttlHours: 24,
+      record: { key, sourceText: key, translatedText: '', manualTargetText: null, url: 'https://example.com' },
+    });
+    const read = (key: string) => store.dispatch({ type: 'DRAFT_GET', key, ttlHours: 24 });
+    await Promise.all([save('a'), save('b')]);
+    expect((await read('a'))?.sourceText).toBe('a');
+    expect((await read('b'))?.sourceText).toBe('b');
+    await Promise.all([store.dispatch({ type: 'DRAFT_REMOVE', key: 'a' }), save('c')]);
+    expect(await read('a')).toBeNull();
+    expect((await read('c'))?.sourceText).toBe('c');
+  });
+
   it('caps total stored drafts at 50 keeping most recent ones', async () => {
     const backend = new MemoryDraftBackend();
     const store = new DraftStore(backend);

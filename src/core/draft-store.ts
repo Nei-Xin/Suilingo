@@ -1,4 +1,5 @@
 import { browser } from 'wxt/browser';
+import type { DraftRequest } from '@/shared/messages';
 import { STORAGE_KEYS } from '@/shared/constants';
 import type { DraftRecord } from '@/shared/types';
 
@@ -11,10 +12,8 @@ const MAX_STORED_DRAFTS = 50;
 
 export class BrowserDraftStorageBackend implements DraftStorageBackend {
   async getAll(): Promise<Record<string, DraftRecord>> {
-    const res = await browser.storage.local.get(STORAGE_KEYS.DRAFTS);
-    const raw = res[STORAGE_KEYS.DRAFTS];
-    if (!raw || typeof raw !== 'object') return {};
-    return raw as Record<string, DraftRecord>;
+    const values = await browser.storage.local.get(STORAGE_KEYS.DRAFTS);
+    return (values[STORAGE_KEYS.DRAFTS] ?? {}) as Record<string, DraftRecord>;
   }
 
   async setAll(records: Record<string, DraftRecord>): Promise<void> {
@@ -27,6 +26,26 @@ export class DraftStore {
 
   constructor(backend: DraftStorageBackend = new BrowserDraftStorageBackend()) {
     this.backend = backend;
+  }
+
+  private pending: Promise<unknown> = Promise.resolve();
+
+  // The background owns one store for all tabs; reads can also prune expired records.
+  dispatch(request: DraftRequest): Promise<DraftRecord | null> {
+    const result = this.pending.then(async () => {
+      switch (request.type) {
+        case 'DRAFT_GET':
+          return this.getDraft(request.key, request.ttlHours);
+        case 'DRAFT_SAVE':
+          await this.saveDraft(request.record, request.ttlHours);
+          return null;
+        case 'DRAFT_REMOVE':
+          await this.removeDraft(request.key);
+          return null;
+      }
+    });
+    this.pending = result.catch(() => {});
+    return result;
   }
 
   private isExpired(record: DraftRecord, ttlHours: number, now: number): boolean {

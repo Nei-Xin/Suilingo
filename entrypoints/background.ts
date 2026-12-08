@@ -1,5 +1,6 @@
 import { defineBackground } from 'wxt/utils/define-background';
 import { browser } from 'wxt/browser';
+import { DraftStore } from '@/core/draft-store';
 import { buildTranslationCacheKey, LruCache } from '@/core/cache';
 import { getProvider, isLocalBaseUrl, ProviderError } from '@/providers';
 import {
@@ -12,20 +13,31 @@ import {
   type RuntimeMessage,
   type TestProviderResponse,
 } from '@/shared/messages';
-import { getSecrets } from '@/shared/storage';
+import { getSecrets, getSettings, isTranslationEnabled } from '@/shared/storage';
 import type { ProviderProfile, ProviderStatus } from '@/shared/types';
 
 export default defineBackground(() => {
+  const draftStore = new DraftStore();
   const cache = new LruCache<string>(500);
   browser.runtime.onInstalled.addListener(async ({ reason }) => {
     if (reason !== 'install' && reason !== 'update') return;
-    const tabs = await browser.tabs.query({ url: ['http://*/*', 'https://*/*'], discarded: false });
-    await Promise.allSettled(tabs.flatMap(({ id }) => id === undefined ? [] : [
-      browser.scripting.executeScript({
-        target: { tabId: id, allFrames: true },
-        files: ['/content-scripts/content.js'],
-      }),
-    ]));
+    try {
+      const tabs = await browser.tabs.query({ url: ['http://*/*', 'https://*/*'], discarded: false });
+      await Promise.allSettled(
+        tabs.flatMap(({ id }) =>
+          id === undefined
+            ? []
+            : [
+                browser.scripting.executeScript({
+                  target: { tabId: id, allFrames: true },
+                  files: ['/content-scripts/content.js'],
+                }),
+              ],
+        ),
+      );
+    } catch {
+      // ignore restricted tabs or startup errors
+    }
   });
 
   function selectProfile(
@@ -58,6 +70,7 @@ export default defineBackground(() => {
     };
 
     port.onDisconnect.addListener(() => {
+      void browser.runtime?.lastError;
       disconnected = true;
       for (const controller of controllers.values()) controller.abort();
       controllers.clear();
@@ -103,7 +116,13 @@ export default defineBackground(() => {
           }, { once: true });
 
           try {
-            const secrets = await getSecrets();
+            const [secrets, settings] = await Promise.all([getSecrets(), getSettings()]);
+            const hosts = [payload.domain ?? ''];
+            if (port.sender?.tab?.url) hosts.push(new URL(port.sender.tab.url).hostname);
+            if (!isTranslationEnabled(settings, hosts) || (payload.mode === 'compose' && !settings.composeEnabled)) {
+              safePost({ type: 'TRANSLATE_ERROR', requestId, code: 'PROVIDER_ERROR', message: '当前页面已暂停翻译' });
+              return;
+            }
             if (controller.signal.aborted) return;
             const profile = selectProfile(payload.mode, secrets);
 
@@ -119,6 +138,8 @@ export default defineBackground(() => {
 
             const cacheKey = buildTranslationCacheKey({
               providerType: profile.type,
+              baseUrl: profile.baseUrl,
+              domain: payload.domain,
               model: profile.model,
               mode: payload.mode,
               targetLang: payload.targetLang,
@@ -208,6 +229,10 @@ export default defineBackground(() => {
 
   browser.runtime.onMessage.addListener((rawMsg, _sender, sendResponse) => {
     const msg = rawMsg as RuntimeMessage;
+    if (msg.type === 'DRAFT_GET' || msg.type === 'DRAFT_SAVE' || msg.type === 'DRAFT_REMOVE') {
+      void draftStore.dispatch(msg).then(sendResponse, () => sendResponse(null));
+      return true;
+    }
     if (msg.type === 'OPEN_OPTIONS') {
       void browser.runtime.openOptionsPage();
       sendResponse({ ok: true });

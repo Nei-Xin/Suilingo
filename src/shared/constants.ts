@@ -1,5 +1,4 @@
 import type {
-  ComposeTone,
   LanguageCode,
   ProviderProfile,
   SecretsConfig,
@@ -24,19 +23,6 @@ export const LANGUAGES: LanguageOption[] = [
   { code: 'pt', label: '葡萄牙语', nativeLabel: 'Português' },
   { code: 'ru', label: '俄语', nativeLabel: 'Русский' },
   { code: 'ar', label: '阿拉伯语', nativeLabel: 'العربية' },
-];
-
-export interface ToneOption {
-  value: ComposeTone;
-  label: string;
-  description: string;
-}
-
-export const TONES: ToneOption[] = [
-  { value: 'natural', label: '自然地道', description: '贴合母语者日常表达习惯' },
-  { value: 'professional', label: '专业正式', description: '适合商务邮件、文档与工作汇报' },
-  { value: 'casual', label: '轻松随和', description: '适合团队聊天、社交评论与论坛' },
-  { value: 'concise', label: '简洁直接', description: '精简冗余修饰，突出重点信息' },
 ];
 
 export interface ProviderPreset {
@@ -113,27 +99,24 @@ export const STORAGE_KEYS = {
   SETTINGS: 'suilingo_settings',
   SECRETS: 'suilingo_secrets',
   DRAFTS: 'suilingo_drafts',
+  PROVIDER_REVISION: 'suilingo_provider_revision',
 } as const;
 
 export const DEFAULT_SETTINGS: UserSettings = {
   enabled: true,
+  disabledDomains: [],
   readingTargetLang: 'zh-CN',
   composeTargetLang: 'en',
   readingTrigger: 'icon',
   readingShowOriginal: true,
   composeEnabled: true,
-  composeAutoFill: false,
-  composeDebounceMs: 500,
-  composeAutoFillDelayMs: 1000,
-  composeTone: 'natural',
+  composeToneMode: 'default',
+  composeCustomTone: '',
   draftPersistenceEnabled: true,
   draftTtlHours: 24,
-  disabledDomains: [],
-  siteOverrides: {},
   hotkeys: {
     toggleCompose: { code: 'Enter', alt: true, ctrl: false, shift: false, meta: false },
     triggerTranslate: { code: 'KeyT', alt: true, ctrl: false, shift: false, meta: false },
-    toggleAutoFill: { code: 'KeyA', alt: true, ctrl: false, shift: true, meta: false },
   },
 };
 

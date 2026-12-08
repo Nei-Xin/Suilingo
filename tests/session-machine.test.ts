@@ -2,6 +2,22 @@ import { describe, expect, it } from 'vitest';
 import { ComposeSessionMachine } from '@/core/session-machine';
 
 describe('ComposeSessionMachine', () => {
+  it('drops stale target text when saving and restoring a changed source', () => {
+    const machine = new ComposeSessionMachine();
+    const first = machine.onToggleHotkey('你好', 'en');
+    machine.onTranslateDone(first.state.revisionId, 'Hello', { autoFill: false });
+    machine.onToggleHotkey('Hello', 'en');
+    const { state: draft } = machine.onUserInput('明天见', {
+      targetLang: 'en', isComposing: false, autoTranslate: false,
+    });
+    expect(draft.translatedText).toBe('');
+    const restored = new ComposeSessionMachine();
+    restored.onRestoreDraft(draft);
+    expect(restored.onToggleHotkey('明天见', 'en').commands).toContainEqual({
+      type: 'START_TRANSLATE', text: '明天见', revisionId: 2,
+    });
+  });
+
   it('stays completely silent while typing when autoTranslate is false and translates on single hotkey', () => {
     const machine = new ComposeSessionMachine();
     const typing = machine.onUserInput('明天下午三点开会', {

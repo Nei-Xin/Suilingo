@@ -1,3 +1,4 @@
+import { computeFieldFingerprint } from '@/adapters/fingerprint';
 import { describe, expect, it, vi } from 'vitest';
 import { normalizeForCompare } from '@/adapters/contenteditable';
 import {
@@ -7,6 +8,31 @@ import {
 } from '@/adapters/registry';
 
 describe('Editor Adapters', () => {
+  it('separates identical field labels, including when a sibling is later closed', () => {
+    const first = document.createElement('textarea');
+    first.setAttribute('aria-label', '正文');
+    const second = first.cloneNode() as HTMLTextAreaElement;
+    document.body.append(first, second);
+    const key = computeFieldFingerprint(second);
+    expect(computeFieldFingerprint(first)).not.toBe(key);
+    first.remove();
+    expect(computeFieldFingerprint(second)).toBe(key);
+    second.remove();
+  });
+
+  it('recovers a newly mounted editor using its stable thread identity', () => {
+    const container = document.createElement('div');
+    container.setAttribute('data-thread-id', 'one');
+    container.innerHTML = '<textarea aria-label="正文"></textarea>';
+    document.body.append(container);
+    const key = computeFieldFingerprint(container.firstElementChild as HTMLElement);
+    container.innerHTML = '<textarea aria-label="正文"></textarea>';
+    expect(computeFieldFingerprint(container.firstElementChild as HTMLElement)).toBe(key);
+    container.setAttribute('data-thread-id', 'two');
+    expect(computeFieldFingerprint(container.firstElementChild as HTMLElement)).not.toBe(key);
+    container.remove();
+  });
+
   it('blocks passwords and payment inputs while allowing text, search, email, and url inputs', () => {
     const pwd = document.createElement('input');
     pwd.type = 'password';

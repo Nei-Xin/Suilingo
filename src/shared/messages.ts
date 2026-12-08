@@ -1,5 +1,6 @@
 import type {
   ComposeTone,
+  DraftRecord,
   LanguageCode,
   ProviderProfile,
   ProviderStatus,
@@ -33,7 +34,13 @@ export type PortResponse =
   | { type: 'TRANSLATE_DONE'; requestId: string; fullText: string; cached: boolean }
   | { type: 'TRANSLATE_ERROR'; requestId: string; code: TranslateErrorCode; message: string };
 
+export type DraftRequest =
+  | { type: 'DRAFT_GET'; key: string; ttlHours: number }
+  | { type: 'DRAFT_SAVE'; record: Omit<DraftRecord, 'updatedAt'>; ttlHours: number }
+  | { type: 'DRAFT_REMOVE'; key: string };
+
 export type RuntimeMessage =
+  | DraftRequest
   | { type: 'TEST_PROVIDER'; profile: ProviderProfile }
   | { type: 'OPEN_OPTIONS' }
   | { type: 'GET_PROVIDER_STATUS' }

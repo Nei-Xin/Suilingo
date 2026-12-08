@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { browser } from 'wxt/browser';
 import background from '../entrypoints/background';
 import { getProvider } from '@/providers';
-import { DEFAULT_SECRETS } from '@/shared/constants';
+import { DEFAULT_SECRETS, DEFAULT_SETTINGS } from '@/shared/constants';
 import { TRANSLATE_PORT_NAME, type PortRequest, type PortResponse } from '@/shared/messages';
 
 vi.mock('wxt/browser', () => ({
@@ -12,7 +12,9 @@ vi.mock('wxt/browser', () => ({
     onMessage: { addListener: vi.fn() },
   } },
 }));
-vi.mock('@/shared/storage', () => ({
+vi.mock('@/shared/storage', async (original) => ({
+  ...await original<typeof import('@/shared/storage')>(),
+  getSettings: async () => DEFAULT_SETTINGS,
   getSecrets: async () => ({ ...DEFAULT_SECRETS, provider: { ...DEFAULT_SECRETS.provider, apiKey: 'test' } }),
 }));
 vi.mock('@/providers', async (original) => ({

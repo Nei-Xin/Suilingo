@@ -13,6 +13,7 @@ export default defineContentScript({
   cssInjectionMode: 'ui',
   async main(ctx) {
     const controller = new ContentController();
+    ctx.onInvalidated(() => controller.destroy());
 
     const ui = await createShadowRootUi(ctx, {
       name: 'suilingo-root',
@@ -33,7 +34,12 @@ export default defineContentScript({
     });
 
     if (ctx.isInvalid) return;
-    await controller.init();
+    try {
+      await controller.init();
+    } catch {
+      controller.destroy();
+      return;
+    }
     if (ctx.isValid) ui.mount();
   },
 });

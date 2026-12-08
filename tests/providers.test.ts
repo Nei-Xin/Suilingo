@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { GeminiProvider, OpenAICompatibleProvider, ProviderError } from '@/providers';
+import {
+  buildMessages,
+  GeminiProvider,
+  OpenAICompatibleProvider,
+  ProviderError,
+} from '@/providers';
 
 function makeSseResponse(chunks: string[], status = 200): Response {
   const encoder = new TextEncoder();
@@ -172,5 +177,18 @@ describe('BYOK Translation Providers', () => {
         new AbortController().signal,
       ),
     ).rejects.toBeInstanceOf(ProviderError);
+  });
+
+  it('uses default compose tone when empty and injects user-specified custom tone', () => {
+    const def = buildMessages({ mode: 'compose', text: '你好', targetLang: 'en', tone: '' });
+    expect(def.system).toContain('Use natural, idiomatic phrasing');
+
+    const custom = buildMessages({
+      mode: 'compose',
+      text: '你好',
+      targetLang: 'en',
+      tone: '简洁礼貌的商务邮件风格',
+    });
+    expect(custom.system).toContain('Follow this user-specified tone and style: 简洁礼貌的商务邮件风格');
   });
 });

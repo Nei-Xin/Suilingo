@@ -124,6 +124,9 @@ export class ComposeSessionMachine {
         this.state = {
           ...this.state,
           sourceText: text,
+          translatedText: '',
+          manualTargetText: null,
+          targetEdited: false,
           sourceModifiedSinceManualEdit: true,
           pendingSwitch: false,
           status: 'idle',
@@ -164,6 +167,9 @@ export class ComposeSessionMachine {
       this.state = {
         ...this.state,
         sourceText: text,
+        translatedText: '',
+        manualTargetText: null,
+        targetEdited: false,
         sourceModifiedSinceManualEdit: true,
         pendingSwitch: false,
         status: 'debouncing',
@@ -344,6 +350,19 @@ export class ComposeSessionMachine {
         { type: 'WRITE_EDITOR', text: this.state.translatedText, targetMode: 'target' },
         { type: 'SAVE_DRAFT' },
       ],
+    };
+  }
+
+  invalidateTranslation(): void {
+    this.state = {
+      ...this.state,
+      revisionId: this.state.revisionId + 1,
+      status: 'idle',
+      pendingSwitch: false,
+      // Keep the displayed target for continuation detection and restoring the original.
+      translatedText: this.state.viewMode === 'target' ? this.state.translatedText : '',
+      manualTargetText: null,
+      targetEdited: false,
     };
   }
 

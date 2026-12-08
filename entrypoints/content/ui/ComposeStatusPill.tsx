@@ -115,7 +115,7 @@ export const ComposeStatusPill: React.FC<ComposeStatusPillProps> = ({
             onMouseDown={keepFocus}
             onClick={onToggleView}
           >
-            <span>{state.toggleAction === 'to-source' ? '还原原文' : '切回译文'}</span>
+            <span>{state.toggleAction === 'to-source' ? '还原' : '译文'}</span>
             <span className="sl-kbd">{hotkeyLabel}</span>
           </button>
         ) : null}

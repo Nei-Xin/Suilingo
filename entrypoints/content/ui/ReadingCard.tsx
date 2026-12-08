@@ -56,12 +56,11 @@ export const ReadingCard: React.FC<ReadingCardProps> = ({
       <div ref={floatingRef} className="sl-interactive" style={style}>
         <button
           type="button"
-          className="sl-trigger-pill"
+          className="sl-trigger-dot-btn"
           onClick={onExpandPill}
-          title="查看划词译文"
+          title="翻译选中内容"
         >
-          <span className="sl-trigger-dot">译</span>
-          <span>翻译</span>
+          译
         </button>
       </div>
     );
@@ -79,7 +78,6 @@ export const ReadingCard: React.FC<ReadingCardProps> = ({
     <div ref={floatingRef} className="sl-interactive sl-card" style={style}>
       <div className="sl-card-head">
         <div className="sl-head-left">
-          <span className="sl-brand-dot" />
           <select
             className="sl-select"
             value={state.targetLang}
@@ -144,7 +142,7 @@ export const ReadingCard: React.FC<ReadingCardProps> = ({
         ) : (
           <div className="sl-muted-text">
             <Loader2 size={13} className="sl-spin" />
-            <span>正在生成译文…</span>
+            <span>翻译中…</span>
           </div>
         )}
       </div>

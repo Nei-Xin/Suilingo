@@ -1,13 +1,8 @@
 import { getLanguageNativeLabel } from '@/shared/constants';
-import type { ComposeTone } from '@/shared/types';
 import type { TranslateParams } from './types';
 
-const TONE_INSTRUCTIONS: Record<ComposeTone, string> = {
-  natural: 'Use natural, idiomatic phrasing suitable for everyday native communication.',
-  professional: 'Use clear, polite, and professional phrasing suitable for work emails and docs.',
-  casual: 'Use relaxed, friendly phrasing suitable for team chat or social comments.',
-  concise: 'Be brief, direct, and clear while keeping the full meaning.',
-};
+const DEFAULT_COMPOSE_TONE_RULE =
+  'Use natural, idiomatic phrasing suitable for everyday native communication.';
 
 export function buildMessages(params: TranslateParams): { system: string; user: string } {
   const targetName = `${getLanguageNativeLabel(params.targetLang)} (${params.targetLang})`;
@@ -18,7 +13,12 @@ export function buildMessages(params: TranslateParams): { system: string; user: 
   ];
 
   if (params.mode === 'compose') {
-    commonRules.push(TONE_INSTRUCTIONS[params.tone ?? 'natural']);
+    const customTone = params.tone?.trim();
+    commonRules.push(
+      customTone
+        ? `Follow this user-specified tone and style: ${customTone}`
+        : DEFAULT_COMPOSE_TONE_RULE,
+    );
     if (params.domain) {
       commonRules.push(`Context: writing inside web app/site "${params.domain}".`);
     }

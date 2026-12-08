@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { browser } from 'wxt/browser';
 import { ContentController } from '../entrypoints/content/controller';
 import { TranslationClient } from '../entrypoints/content/translation-client';
 import { STORAGE_KEYS } from '@/shared/constants';
@@ -6,6 +7,7 @@ import { STORAGE_KEYS } from '@/shared/constants';
 const getStorage = vi.hoisted(() => vi.fn());
 vi.mock('wxt/browser', () => ({
   browser: {
+    runtime: { id: 'test', sendMessage: vi.fn() },
     storage: {
       local: { get: getStorage },
       onChanged: { addListener: vi.fn(), removeListener: vi.fn() },
@@ -68,6 +70,57 @@ describe('compose translation in a contenteditable editor', () => {
     expect(editor.textContent).toBe('你好，好像解决了');
     expect(translate).toHaveBeenCalledTimes(2);
   });
+
+  it.each(['language', 'tone', 'model'])('refreshes both compose caches after a %s change', (change) => {
+    type('你好');
+    press('Enter');
+    finish('Hello');
+    press('Enter');
+    const update = vi.mocked(browser.storage.onChanged.addListener).mock.lastCall![0];
+    if (change === 'model') {
+      update({ [STORAGE_KEYS.PROVIDER_REVISION]: { newValue: 'new-model' } }, 'local');
+    } else {
+      const patch = change === 'language' ? { composeTargetLang: 'ja' }
+        : { composeToneMode: 'custom', composeCustomTone: 'short' };
+      update({ [STORAGE_KEYS.SETTINGS]: { newValue: { ...patch, draftPersistenceEnabled: false } } }, 'local');
+    }
+    press('Enter');
+    expect(translate).toHaveBeenCalledTimes(2);
+    if (change === 'language') expect(translate.mock.lastCall?.[0].targetLang).toBe('ja');
+    if (change === 'tone') expect(translate.mock.lastCall?.[0].tone).toBe('short');
+    finish('new result');
+    expect(editor.textContent).toBe('new result');
+  });
+
+  it.each([false, true])('defers writing until the original field regains focus (edited: %s)', (edited) => {
+    const next = document.createElement('textarea');
+    document.body.append(next);
+    type('你好');
+    press('Enter');
+    next.focus();
+    finish('Hello');
+    expect(document.activeElement).toBe(next);
+    expect(editor.textContent).toBe('你好');
+    if (edited) editor.textContent = 'newer text';
+    editor.focus();
+    expect(editor.textContent).toBe(edited ? 'newer text' : 'Hello');
+    next.remove();
+  });
+
+  it.each([{ enabled: false }, { disabledDomains: [location.hostname] }])(
+    'honors a previously stored restriction %j', async (restriction) => {
+      controller.destroy();
+      getStorage.mockResolvedValue({ [STORAGE_KEYS.SETTINGS]: restriction });
+      controller = new ContentController();
+      await controller.init();
+      vi.mocked(browser.runtime.sendMessage).mockClear();
+      type('你好');
+      press('Enter');
+      controller.openReadingAndTranslate('hello', null);
+      expect(translate).not.toHaveBeenCalled();
+      expect(browser.runtime.sendMessage).not.toHaveBeenCalled();
+    },
+  );
 
   it('retries the same text after Escape cancels an in-flight translation', () => {
     type('你好');

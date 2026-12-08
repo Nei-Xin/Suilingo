@@ -11,7 +11,9 @@ export type LanguageCode =
   | 'ru'
   | 'ar';
 
-export type ComposeTone = 'natural' | 'professional' | 'casual' | 'concise';
+export type ComposeToneMode = 'default' | 'custom';
+
+export type ComposeTone = string;
 
 export type ReadingTriggerMode = 'icon' | 'instant' | 'hotkey';
 
@@ -26,6 +28,7 @@ export interface ProviderProfile {
 
 export interface SecretsConfig {
   provider: ProviderProfile;
+  endpointKeys?: Partial<Record<'provider' | 'readingProviderOverride', Record<string, string>>>;
   readingProviderOverride: ProviderProfile & { enabled: boolean };
 }
 
@@ -37,36 +40,26 @@ export interface HotkeyBinding {
   meta: boolean;
 }
 
-export interface SiteOverride {
-  readingTargetLang?: LanguageCode;
-  composeTargetLang?: LanguageCode;
-  composeTone?: ComposeTone;
-  composeAutoFill?: boolean;
-}
-
 export interface UserSettings {
   enabled: boolean;
+  disabledDomains: string[];
   readingTargetLang: LanguageCode;
   composeTargetLang: LanguageCode;
   readingTrigger: ReadingTriggerMode;
   readingShowOriginal: boolean;
   composeEnabled: boolean;
-  composeAutoFill: boolean;
-  composeDebounceMs: number;
-  composeAutoFillDelayMs: number;
-  composeTone: ComposeTone;
+  composeToneMode: ComposeToneMode;
+  composeCustomTone: string;
   draftPersistenceEnabled: boolean;
   draftTtlHours: number;
-  disabledDomains: string[];
-  siteOverrides: Record<string, SiteOverride>;
   hotkeys: {
     toggleCompose: HotkeyBinding;
     triggerTranslate: HotkeyBinding;
-    toggleAutoFill: HotkeyBinding;
   };
 }
 
 export interface DraftRecord {
+  translationConfig?: string;
   key: string;
   sourceText: string;
   translatedText: string;
