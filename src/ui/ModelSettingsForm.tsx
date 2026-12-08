@@ -44,6 +44,9 @@ export const ModelSettingsForm: React.FC<ModelSettingsFormProps> = ({ onSaved })
     void getSecrets().then(setSecrets);
   }, []);
 
+  const updateProfile = (slot: ProfileSlot, patch: Partial<ProviderProfile>) =>
+    setSecrets((prev) => changeEndpoint(prev, slot, patch));
+
   const applyPreset = (presetId: string) => {
     const preset = PROVIDER_PRESETS.find((p) => p.id === presetId);
     if (!preset) return;
@@ -113,9 +116,7 @@ export const ModelSettingsForm: React.FC<ModelSettingsFormProps> = ({ onSaved })
             </label>
             <select
               value={secrets.provider.type}
-              onChange={(e) =>
-                setSecrets((prev) => changeEndpoint(prev, 'provider', { type: e.target.value as ProviderType }))
-              }
+              onChange={(e) => updateProfile('provider', { type: e.target.value as ProviderType })}
               className="w-full text-xs font-medium text-slate-800 bg-transparent outline-none cursor-pointer"
             >
               <option value="openai-compatible">OpenAI 兼容</option>
@@ -129,12 +130,7 @@ export const ModelSettingsForm: React.FC<ModelSettingsFormProps> = ({ onSaved })
             <input
               type="text"
               value={secrets.provider.model}
-              onChange={(e) =>
-                setSecrets((prev) => ({
-                  ...prev,
-                  provider: { ...prev.provider, model: e.target.value },
-                }))
-              }
+              onChange={(e) => updateProfile('provider', { model: e.target.value })}
               placeholder="gpt-4o-mini"
               className="w-full text-xs font-medium text-slate-800 bg-transparent outline-none"
             />
@@ -146,9 +142,7 @@ export const ModelSettingsForm: React.FC<ModelSettingsFormProps> = ({ onSaved })
           <input
             type="url"
             value={secrets.provider.baseUrl}
-            onChange={(e) =>
-              setSecrets((prev) => changeEndpoint(prev, 'provider', { baseUrl: e.target.value }))
-            }
+            onChange={(e) => updateProfile('provider', { baseUrl: e.target.value })}
             placeholder="https://api.openai.com/v1"
             className="w-full text-xs font-mono text-slate-700 bg-transparent outline-none"
           />
@@ -163,12 +157,7 @@ export const ModelSettingsForm: React.FC<ModelSettingsFormProps> = ({ onSaved })
             <input
               type={showKey ? 'text' : 'password'}
               value={secrets.provider.apiKey}
-              onChange={(e) =>
-                setSecrets((prev) => ({
-                  ...prev,
-                  provider: { ...prev.provider, apiKey: e.target.value },
-                }))
-              }
+              onChange={(e) => updateProfile('provider', { apiKey: e.target.value })}
               placeholder="sk-...（本地 Ollama 可留空）"
               className="w-full pr-7 text-xs font-mono text-slate-800 bg-transparent outline-none"
             />
@@ -253,9 +242,7 @@ export const ModelSettingsForm: React.FC<ModelSettingsFormProps> = ({ onSaved })
             <div className="grid grid-cols-2 gap-2">
               <select
                 value={secrets.readingProviderOverride.type}
-                onChange={(e) =>
-                  setSecrets((prev) => changeEndpoint(prev, 'readingProviderOverride', { type: e.target.value as ProviderType }))
-                }
+                onChange={(e) => updateProfile('readingProviderOverride', { type: e.target.value as ProviderType })}
                 className="px-2 py-1 rounded-lg border border-slate-200 text-xs"
               >
                 <option value="openai-compatible">OpenAI 兼容</option>
@@ -264,15 +251,7 @@ export const ModelSettingsForm: React.FC<ModelSettingsFormProps> = ({ onSaved })
               <input
                 type="text"
                 value={secrets.readingProviderOverride.model}
-                onChange={(e) =>
-                  setSecrets((prev) => ({
-                    ...prev,
-                    readingProviderOverride: {
-                      ...prev.readingProviderOverride,
-                      model: e.target.value,
-                    },
-                  }))
-                }
+                onChange={(e) => updateProfile('readingProviderOverride', { model: e.target.value })}
                 placeholder="模型名称"
                 className="px-2 py-1 rounded-lg border border-slate-200 text-xs"
               />
@@ -280,9 +259,7 @@ export const ModelSettingsForm: React.FC<ModelSettingsFormProps> = ({ onSaved })
             <input
               type="url"
               value={secrets.readingProviderOverride.baseUrl}
-              onChange={(e) =>
-                setSecrets((prev) => changeEndpoint(prev, 'readingProviderOverride', { baseUrl: e.target.value }))
-              }
+              onChange={(e) => updateProfile('readingProviderOverride', { baseUrl: e.target.value })}
               placeholder="Base URL"
               className="w-full px-2 py-1 rounded-lg border border-slate-200 text-xs font-mono"
             />
@@ -290,15 +267,7 @@ export const ModelSettingsForm: React.FC<ModelSettingsFormProps> = ({ onSaved })
               <input
                 type={showOverrideKey ? 'text' : 'password'}
                 value={secrets.readingProviderOverride.apiKey}
-                onChange={(e) =>
-                  setSecrets((prev) => ({
-                    ...prev,
-                    readingProviderOverride: {
-                      ...prev.readingProviderOverride,
-                      apiKey: e.target.value,
-                    },
-                  }))
-                }
+                onChange={(e) => updateProfile('readingProviderOverride', { apiKey: e.target.value })}
                 placeholder="API Key"
                 className="w-full px-2 py-1 pr-7 rounded-lg border border-slate-200 text-xs font-mono"
               />

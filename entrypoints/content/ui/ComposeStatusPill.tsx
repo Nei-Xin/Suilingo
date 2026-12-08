@@ -21,6 +21,11 @@ interface ComposeStatusPillProps {
   onDismiss: () => void;
 }
 
+const icons = {
+  translating: Loader2, translated: CheckCircle2, restored: RotateCcw,
+  draft: History, error: AlertCircle, toast: Sparkles,
+};
+
 export const ComposeStatusPill: React.FC<ComposeStatusPillProps> = ({
   state,
   toggleHotkey,
@@ -33,46 +38,10 @@ export const ComposeStatusPill: React.FC<ComposeStatusPillProps> = ({
   const hotkeyLabel = formatHotkey(toggleHotkey);
   const keepFocus = (e: React.MouseEvent) => e.preventDefault();
 
-  const icon = (() => {
-    switch (state.kind) {
-      case 'translating':
-        return (
-          <span className="sl-pill-icon accent">
-            <Loader2 size={14} className="sl-spin" />
-          </span>
-        );
-      case 'translated':
-        return (
-          <span className="sl-pill-icon success">
-            <CheckCircle2 size={14} />
-          </span>
-        );
-      case 'restored':
-        return (
-          <span className="sl-pill-icon accent">
-            <RotateCcw size={13} />
-          </span>
-        );
-      case 'draft':
-        return (
-          <span className="sl-pill-icon accent">
-            <History size={13} />
-          </span>
-        );
-      case 'error':
-        return (
-          <span className="sl-pill-icon danger">
-            <AlertCircle size={14} />
-          </span>
-        );
-      default:
-        return (
-          <span className="sl-pill-icon accent">
-            <Sparkles size={13} />
-          </span>
-        );
-    }
-  })();
+  const Icon = icons[state.kind];
+  const color = state.kind === 'error' ? 'danger' : state.kind === 'translated' ? 'success' : 'accent';
+  const spinning = state.kind === 'translating';
+  const size = ['translating', 'translated', 'error'].includes(state.kind) ? 14 : 13;
 
   const handleCopyFallback = () => {
     if (!state.copyText) return;
@@ -84,7 +53,9 @@ export const ComposeStatusPill: React.FC<ComposeStatusPillProps> = ({
   return (
     <div className="sl-interactive sl-micro-pill-wrap" onMouseDown={keepFocus}>
       <div className={`sl-micro-pill ${state.kind === 'error' ? 'error' : ''}`}>
-        {icon}
+        <span className={`sl-pill-icon ${color}`}>
+          <Icon size={size} className={spinning ? 'sl-spin' : undefined} />
+        </span>
         <span className="sl-pill-text" title={state.message}>
           {state.message}
         </span>

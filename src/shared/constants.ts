@@ -32,67 +32,19 @@ export interface ProviderPreset {
   requiresApiKey: boolean;
 }
 
+function preset(id: string, label: string, baseUrl: string, model: string,
+  type: ProviderProfile['type'] = 'openai-compatible'): ProviderPreset {
+  return { id, label, profile: { type, baseUrl, model }, requiresApiKey: id !== 'ollama' };
+}
+
+const openAI = preset('openai', 'OpenAI', 'https://api.openai.com/v1', 'gpt-4o-mini');
 export const PROVIDER_PRESETS: ProviderPreset[] = [
-  {
-    id: 'openai',
-    label: 'OpenAI',
-    profile: {
-      type: 'openai-compatible',
-      baseUrl: 'https://api.openai.com/v1',
-      model: 'gpt-4o-mini',
-    },
-    requiresApiKey: true,
-  },
-  {
-    id: 'gemini',
-    label: 'Google Gemini',
-    profile: {
-      type: 'gemini',
-      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-      model: 'gemini-2.5-flash',
-    },
-    requiresApiKey: true,
-  },
-  {
-    id: 'deepseek',
-    label: 'DeepSeek',
-    profile: {
-      type: 'openai-compatible',
-      baseUrl: 'https://api.deepseek.com/v1',
-      model: 'deepseek-chat',
-    },
-    requiresApiKey: true,
-  },
-  {
-    id: 'openrouter',
-    label: 'OpenRouter',
-    profile: {
-      type: 'openai-compatible',
-      baseUrl: 'https://openrouter.ai/api/v1',
-      model: 'openai/gpt-4o-mini',
-    },
-    requiresApiKey: true,
-  },
-  {
-    id: 'ollama',
-    label: '本地 Ollama',
-    profile: {
-      type: 'openai-compatible',
-      baseUrl: 'http://localhost:11434/v1',
-      model: 'qwen2.5:7b',
-    },
-    requiresApiKey: false,
-  },
-  {
-    id: 'custom',
-    label: '自定义 OpenAI 兼容',
-    profile: {
-      type: 'openai-compatible',
-      baseUrl: 'https://api.openai.com/v1',
-      model: 'gpt-4o-mini',
-    },
-    requiresApiKey: true,
-  },
+  openAI,
+  preset('gemini', 'Google Gemini', 'https://generativelanguage.googleapis.com/v1beta', 'gemini-2.5-flash', 'gemini'),
+  preset('deepseek', 'DeepSeek', 'https://api.deepseek.com/v1', 'deepseek-chat'),
+  preset('openrouter', 'OpenRouter', 'https://openrouter.ai/api/v1', 'openai/gpt-4o-mini'),
+  preset('ollama', '本地 Ollama', 'http://localhost:11434/v1', 'qwen2.5:7b'),
+  { ...openAI, id: 'custom', label: '自定义 OpenAI 兼容', profile: { ...openAI.profile } },
 ];
 
 export const STORAGE_KEYS = {
@@ -121,19 +73,8 @@ export const DEFAULT_SETTINGS: UserSettings = {
 };
 
 export const DEFAULT_SECRETS: SecretsConfig = {
-  provider: {
-    type: 'openai-compatible',
-    baseUrl: 'https://api.openai.com/v1',
-    apiKey: '',
-    model: 'gpt-4o-mini',
-  },
-  readingProviderOverride: {
-    enabled: false,
-    type: 'openai-compatible',
-    baseUrl: 'https://api.openai.com/v1',
-    apiKey: '',
-    model: 'gpt-4o-mini',
-  },
+  provider: { ...openAI.profile, apiKey: '' },
+  readingProviderOverride: { ...openAI.profile, apiKey: '', enabled: false },
 };
 
 export function getLanguageLabel(code: LanguageCode): string {

@@ -1,15 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { ComposeSessionMachine } from '@/core/session-machine';
 
+const automaticInput = { targetLang: 'en', isComposing: false, autoTranslate: true } as const;
+const manualInput = { ...automaticInput, autoTranslate: false } as const;
+
 describe('ComposeSessionMachine', () => {
   it('drops stale target text when saving and restoring a changed source', () => {
     const machine = new ComposeSessionMachine();
     const first = machine.onToggleHotkey('你好', 'en');
     machine.onTranslateDone(first.state.revisionId, 'Hello', { autoFill: false });
     machine.onToggleHotkey('Hello', 'en');
-    const { state: draft } = machine.onUserInput('明天见', {
-      targetLang: 'en', isComposing: false, autoTranslate: false,
-    });
+    const { state: draft } = machine.onUserInput('明天见', manualInput);
     expect(draft.translatedText).toBe('');
     const restored = new ComposeSessionMachine();
     restored.onRestoreDraft(draft);
@@ -20,11 +21,7 @@ describe('ComposeSessionMachine', () => {
 
   it('stays completely silent while typing when autoTranslate is false and translates on single hotkey', () => {
     const machine = new ComposeSessionMachine();
-    const typing = machine.onUserInput('明天下午三点开会', {
-      isComposing: false,
-      targetLang: 'en',
-      autoTranslate: false,
-    });
+    const typing = machine.onUserInput('明天下午三点开会', manualInput);
 
     expect(typing.state.status).toBe('idle');
     expect(typing.commands.some((c) => c.type === 'SCHEDULE_DEBOUNCE')).toBe(false);
@@ -122,11 +119,7 @@ describe('ComposeSessionMachine', () => {
 
   it('toggles smoothly between source and translation when debounce already finished', () => {
     const machine = new ComposeSessionMachine();
-    const input = machine.onUserInput('请帮我确认会议时间', {
-      isComposing: false,
-      targetLang: 'en',
-      autoTranslate: true,
-    });
+    const input = machine.onUserInput('请帮我确认会议时间', automaticInput);
     const rev = input.state.revisionId;
 
     const debounced = machine.onDebounceElapsed(rev);
@@ -159,11 +152,7 @@ describe('ComposeSessionMachine', () => {
 
   it('queues pendingSwitch when hotkey is pressed while debouncing', () => {
     const machine = new ComposeSessionMachine();
-    const input = machine.onUserInput('明天下午三点见', {
-      isComposing: false,
-      targetLang: 'en',
-      autoTranslate: true,
-    });
+    const input = machine.onUserInput('明天下午三点见', automaticInput);
     const rev = input.state.revisionId;
 
     const earlyToggle = machine.onToggleHotkey('明天下午三点见', 'en');
@@ -189,11 +178,7 @@ describe('ComposeSessionMachine', () => {
 
   it('preserves manual target edits across toggle unless source text is modified', () => {
     const machine = new ComposeSessionMachine();
-    const input = machine.onUserInput('感谢你的反馈', {
-      isComposing: false,
-      targetLang: 'en',
-      autoTranslate: true,
-    });
+    const input = machine.onUserInput('感谢你的反馈', automaticInput);
     machine.onDebounceElapsed(input.state.revisionId);
     machine.onTranslateDone(input.state.revisionId, 'Thanks for your feedback.', {
       autoFill: false,
@@ -220,19 +205,11 @@ describe('ComposeSessionMachine', () => {
 
   it('handles auto-fill scheduling and rejects stale revision responses', () => {
     const machine = new ComposeSessionMachine();
-    const first = machine.onUserInput('第一版中文', {
-      isComposing: false,
-      targetLang: 'en',
-      autoTranslate: true,
-    });
+    const first = machine.onUserInput('第一版中文', automaticInput);
     const rev1 = first.state.revisionId;
     machine.onDebounceElapsed(rev1);
 
-    const second = machine.onUserInput('第二版中文更新', {
-      isComposing: false,
-      targetLang: 'en',
-      autoTranslate: true,
-    });
+    const second = machine.onUserInput('第二版中文更新', automaticInput);
     const rev2 = second.state.revisionId;
 
     const stale = machine.onTranslateDone(rev1, 'First version', { autoFill: true });
@@ -254,21 +231,13 @@ describe('ComposeSessionMachine', () => {
 
   it('archives history and resets to source mode when editor is cleared after sending', () => {
     const machine = new ComposeSessionMachine();
-    const r = machine.onUserInput('已收到，马上处理', {
-      isComposing: false,
-      targetLang: 'en',
-      autoTranslate: false,
-    });
+    const r = machine.onUserInput('已收到，马上处理', manualInput);
     const toggled = machine.onToggleHotkey('已收到，马上处理', 'en');
     machine.onTranslateDone(toggled.state.revisionId, 'Received, handling it right away.', {
       autoFill: false,
     });
 
-    const cleared = machine.onUserInput('', {
-      isComposing: false,
-      targetLang: 'en',
-      autoTranslate: false,
-    });
+    const cleared = machine.onUserInput('', manualInput);
     expect(r.state.sourceText).toBe('已收到，马上处理');
     expect(cleared.state.viewMode).toBe('source');
     expect(cleared.state.status).toBe('idle');

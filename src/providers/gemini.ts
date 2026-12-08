@@ -1,12 +1,10 @@
+import { requestTranslation, StreamingProvider } from './stream';
 import type { ProviderProfile } from '@/shared/types';
-import { consumeSseStream } from './openai-compatible';
 import { buildMessages } from './prompts';
 import {
   ProviderError,
   type ProviderStreamCallbacks,
-  type TestConnectionResult,
   type TranslateParams,
-  type TranslationProvider,
 } from './types';
 
 function mapGeminiError(status: number, bodyText: string): ProviderError {
@@ -29,7 +27,7 @@ function mapGeminiError(status: number, bodyText: string): ProviderError {
   return new ProviderError('PROVIDER_ERROR', `Gemini 接口错误 (${status}): ${detail}`);
 }
 
-export class GeminiProvider implements TranslationProvider {
+export class GeminiProvider extends StreamingProvider {
   private endpoint(baseUrl: string, model: string, apiKey: string): string {
     const cleanBase = baseUrl.replace(/\/+$/, '');
     const cleanModel = model.replace(/^models\//, '');
@@ -47,130 +45,26 @@ export class GeminiProvider implements TranslationProvider {
     }
 
     const { system, user } = buildMessages(params);
-    let response: Response;
-    try {
-      response = await fetch(this.endpoint(profile.baseUrl, profile.model, profile.apiKey), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [{ text: system }],
-          },
-          contents: [
-            {
-              role: 'user',
-              parts: [{ text: user }],
-            },
-          ],
-          generationConfig: {
-            temperature: 0.2,
-          },
-        }),
-        signal,
-      });
-    } catch (err) {
-      if (signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
-        throw new ProviderError('ABORTED', 'Request aborted');
-      }
-      throw new ProviderError('NETWORK_ERROR', `网络请求失败: ${(err as Error).message}`);
-    }
-
-    if (!response.ok) {
-      const text = await response.text().catch(() => '');
-      throw mapGeminiError(response.status, text);
-    }
-
-    const extractPartsText = (
-      candidates?: Array<{
-        content?: { parts?: Array<{ text?: string; thought?: boolean }> };
-      }>,
-    ): string => {
-      const parts = candidates?.[0]?.content?.parts ?? [];
-      return parts
-        .filter((p) => p.thought !== true)
-        .map((p) => p.text ?? '')
-        .join('');
-    };
-
-    const contentType = (response.headers.get('content-type') || '').toLowerCase();
-    if (contentType.includes('application/json')) {
-      let json: unknown;
-      try {
-        json = await response.json();
-      } catch (err) {
-        throw new ProviderError('PROVIDER_ERROR', `解析 Gemini JSON 失败: ${(err as Error).message}`);
-      }
-      const list = Array.isArray(json) ? json : [json];
-      const text = list
-        .map((item) =>
-          extractPartsText(
-            (item as { candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }> })
-              .candidates,
-          ),
-        )
-        .join('');
-      if (!text.trim()) {
-        throw new ProviderError('PROVIDER_ERROR', 'Gemini 返回内容为空，请检查模型配置');
-      }
-      callbacks.onDelta(text, text);
-      return text;
-    }
-
-    if (!response.body) {
-      throw new ProviderError('PROVIDER_ERROR', 'Gemini 响应流为空');
-    }
-
-    let fullText = '';
-    try {
-      await consumeSseStream(
-        response.body,
-        (payload) => {
-          try {
-            const json = JSON.parse(payload) as {
-              candidates?: Array<{
-                content?: { parts?: Array<{ text?: string; thought?: boolean }> };
-              }>;
-            };
-            const chunkText = extractPartsText(json.candidates);
-            if (chunkText) {
-              fullText += chunkText;
-              callbacks.onDelta(chunkText, fullText);
-            }
-          } catch {
-            // ignore non-JSON chunks
-          }
-        },
-        signal,
-      );
-    } catch (err) {
-      if (err instanceof ProviderError) throw err;
-      if (signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
-        throw new ProviderError('ABORTED', 'Request aborted');
-      }
-      throw new ProviderError('NETWORK_ERROR', `读取流式响应失败: ${(err as Error).message}`);
-    }
-
-    if (!fullText.trim()) {
-      throw new ProviderError('PROVIDER_ERROR', 'Gemini 返回内容为空，请检查模型配置');
-    }
-
-    return fullText;
-  }
-
-  async testConnection(
-    profile: ProviderProfile,
-    signal: AbortSignal,
-  ): Promise<TestConnectionResult> {
-    const start = performance.now();
-    const sample = await this.translateStream(
-      profile,
-      { mode: 'reading', text: '你好', targetLang: 'en' },
-      { onDelta: () => {} },
-      signal,
-    );
-    return {
-      latencyMs: Math.round(performance.now() - start),
-      sample: sample.trim(),
-    };
+    return requestTranslation(this.endpoint(profile.baseUrl, profile.model, profile.apiKey), {
+      systemInstruction: { parts: [{ text: system }] },
+      contents: [{ role: 'user', parts: [{ text: user }] }],
+      generationConfig: { temperature: 0.2 },
+    }, { 'Content-Type': 'application/json' }, {
+      httpError: mapGeminiError,
+      networkError: '网络请求失败',
+      jsonError: '解析 Gemini JSON 失败',
+      emptyStream: 'Gemini 响应流为空',
+      emptyText: 'Gemini 返回内容为空，请检查模型配置',
+      text(json, streaming) {
+        const items = !streaming && Array.isArray(json) ? json : [json];
+        return items.map((item) => {
+          const { candidates } = item as { candidates?: Array<{
+            content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+          }> };
+          const parts = candidates?.[0]?.content?.parts ?? [];
+          return parts.filter((part) => part.thought !== true).map((part) => part.text ?? '').join('');
+        }).join('');
+      },
+    }, callbacks, signal);
   }
 }

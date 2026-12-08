@@ -70,8 +70,6 @@ export interface ContentUiSnapshot {
 interface FieldRuntime {
   adapter: EditorAdapter;
   machine: ComposeSessionMachine;
-  debounceTimer: number | null;
-  autoFillTimer: number | null;
   activeHandle: ActiveTranslationHandle | null;
   isComposing: boolean;
   isProgrammaticWrite: boolean;
@@ -139,6 +137,7 @@ export class ContentController {
   private pill: ComposePillState = { ...HIDDEN_PILL };
   private reading: ReadingUiState = { ...INITIAL_READING };
   private destroyed = false;
+  private readonly events = new AbortController();
 
   private get hostname(): string {
     return typeof location !== 'undefined' ? location.hostname.toLowerCase() : '';
@@ -174,14 +173,15 @@ export class ContentController {
       if (this.pill.kind === 'translating') this.hidePill();
     });
 
-    window.addEventListener('mouseup', this.onMouseUp, true);
-    window.addEventListener('mousedown', this.onMouseDown, true);
-    window.addEventListener('focusin', this.onFocusIn, true);
-    window.addEventListener('focusout', this.onFocusOut, true);
-    window.addEventListener('input', this.onInput, true);
-    window.addEventListener('compositionstart', this.onCompositionStart, true);
-    window.addEventListener('compositionend', this.onCompositionEnd, true);
-    window.addEventListener('keydown', this.onKeyDown, true);
+    const options = { capture: true, signal: this.events.signal };
+    window.addEventListener('mouseup', this.onMouseUp, options);
+    window.addEventListener('mousedown', this.onMouseDown, options);
+    window.addEventListener('focusin', this.onFocusIn, options);
+    window.addEventListener('focusout', this.onFocusOut, options);
+    window.addEventListener('input', this.onInput, options);
+    window.addEventListener('compositionstart', this.onCompositionStart, options);
+    window.addEventListener('compositionend', this.onCompositionEnd, options);
+    window.addEventListener('keydown', this.onKeyDown, options);
 
     this.emit();
   }
@@ -192,14 +192,7 @@ export class ContentController {
     this.unsubscribeSettings?.();
     this.readingHandle?.cancel();
     if (this.pillTimer !== null) window.clearTimeout(this.pillTimer);
-    window.removeEventListener('mouseup', this.onMouseUp, true);
-    window.removeEventListener('mousedown', this.onMouseDown, true);
-    window.removeEventListener('focusin', this.onFocusIn, true);
-    window.removeEventListener('focusout', this.onFocusOut, true);
-    window.removeEventListener('input', this.onInput, true);
-    window.removeEventListener('compositionstart', this.onCompositionStart, true);
-    window.removeEventListener('compositionend', this.onCompositionEnd, true);
-    window.removeEventListener('keydown', this.onKeyDown, true);
+    this.events.abort();
     this.client.destroy();
   }
 
@@ -223,17 +216,15 @@ export class ContentController {
   private emit(): void {
     if (this.destroyed) return;
     const snap = this.getSnapshot();
-    for (const listener of this.listeners) {
-      listener(snap);
-    }
+    for (const listener of this.listeners) listener(snap);
   }
 
-  private showPill(next: Omit<ComposePillState, 'visible'>, autoHideMs: number | null): void {
+  private showPill(next: Pick<ComposePillState, 'kind' | 'message'> & Partial<Pick<ComposePillState, 'toggleAction' | 'draft' | 'copyText'>>, autoHideMs: number | null): void {
     if (this.pillTimer !== null) {
       window.clearTimeout(this.pillTimer);
       this.pillTimer = null;
     }
-    this.pill = { ...next, visible: true };
+    this.pill = { ...HIDDEN_PILL, ...next, visible: true };
     if (autoHideMs !== null && autoHideMs > 0) {
       this.pillTimer = window.setTimeout(() => {
         this.pillTimer = null;
@@ -308,21 +299,7 @@ export class ContentController {
       if (this.settings.readingTrigger === 'instant') {
         this.openReadingAndTranslate(info.text, info.rect, targetLang);
       } else {
-        this.readingHandle?.cancel();
-        this.reading = {
-          visible: true,
-          mode: 'pill',
-          pinned: this.reading.pinned,
-          showOriginal: this.settings.readingShowOriginal,
-          sourceText: info.text,
-          translatedText: '',
-          targetLang,
-          status: 'idle',
-          errorCode: null,
-          errorMessage: null,
-          rect: info.rect,
-        };
-        this.emit();
+        this.showSelection(info.text, info.rect, targetLang, 'pill');
       }
     }, 10);
   };
@@ -336,44 +313,39 @@ export class ContentController {
     );
   };
 
+  private showSelection(text: string, rect: DOMRect | null, targetLang: LanguageCode, mode: ReadingUiState['mode']): void {
+    this.readingHandle?.cancel();
+    this.reading = {
+      ...INITIAL_READING, visible: true, mode, sourceText: text, rect, targetLang,
+      pinned: this.reading.pinned,
+      showOriginal: this.settings.readingShowOriginal,
+      status: mode === 'card' ? 'translating' : 'idle',
+    };
+    this.emit();
+  }
+
   openReadingAndTranslate(
     text: string,
     rect: DOMRect | null,
     targetLang: LanguageCode = this.settings.readingTargetLang,
   ): void {
     if (!this.enabled) return;
-    this.readingHandle?.cancel();
-    this.reading = {
-      visible: true,
-      mode: 'card',
-      pinned: this.reading.pinned,
-      showOriginal: this.settings.readingShowOriginal,
-      sourceText: text,
-      translatedText: '',
-      targetLang,
-      status: 'translating',
-      errorCode: null,
-      errorMessage: null,
-      rect,
-    };
-    this.emit();
-
-    const currentText = text;
+    this.showSelection(text, rect, targetLang, 'card');
     this.readingHandle = this.client.translate(
       {
         mode: 'reading',
-        text: currentText,
+        text,
         targetLang,
         domain: this.hostname,
       },
       {
         onChunk: (_delta, fullText) => {
-          if (this.reading.sourceText !== currentText) return;
+          if (this.reading.sourceText !== text) return;
           this.reading = { ...this.reading, translatedText: fullText, status: 'translating' };
           this.emit();
         },
         onDone: (fullText) => {
-          if (this.reading.sourceText !== currentText) return;
+          if (this.reading.sourceText !== text) return;
           this.reading = {
             ...this.reading,
             translatedText: fullText,
@@ -433,8 +405,6 @@ export class ContentController {
       runtime = {
         adapter,
         machine: new ComposeSessionMachine(),
-        debounceTimer: null,
-        autoFillTimer: null,
         activeHandle: null,
         isComposing: false,
         isProgrammaticWrite: false,
@@ -456,17 +426,6 @@ export class ContentController {
       }
     }
     return runtime;
-  }
-
-  private clearRuntimeTimers(runtime: FieldRuntime): void {
-    if (runtime.debounceTimer !== null) {
-      window.clearTimeout(runtime.debounceTimer);
-      runtime.debounceTimer = null;
-    }
-    if (runtime.autoFillTimer !== null) {
-      window.clearTimeout(runtime.autoFillTimer);
-      runtime.autoFillTimer = null;
-    }
   }
 
   private resetPendingCompose(): void {
@@ -570,65 +529,56 @@ export class ContentController {
     }, 120);
   };
 
-  private onCompositionStart = (e: CompositionEvent): void => {
-    if (!this.enabled || !this.settings.composeEnabled) return;
-    const targetEl = getEventTargetElement(e);
-    if (this.isInsideOurUi(targetEl)) return;
-    const adapter = resolveEditorAdapter(targetEl);
-    if (!adapter) return;
-    const runtime = this.getOrCreateRuntime(adapter);
+  private runtimeForInput(event: Event): FieldRuntime | null {
+    if (!this.enabled || !this.settings.composeEnabled) return null;
+    const element = getEventTargetElement(event);
+    if (this.isInsideOurUi(element)) return null;
+    const adapter = resolveEditorAdapter(element);
+    return adapter ? this.getOrCreateRuntime(adapter) : null;
+  }
+
+  private onCompositionStart = (event: CompositionEvent): void => {
+    const runtime = this.runtimeForInput(event);
+    if (!runtime) return;
     runtime.isComposing = true;
     this.executeCommands(runtime, runtime.machine.onCancelTranslation().commands);
   };
 
-  private onCompositionEnd = (e: CompositionEvent): void => {
-    if (!this.enabled || !this.settings.composeEnabled) return;
-    const targetEl = getEventTargetElement(e);
-    if (this.isInsideOurUi(targetEl)) return;
-    const adapter = resolveEditorAdapter(targetEl);
-    if (!adapter || !this.settings.composeEnabled) return;
-    const runtime = this.getOrCreateRuntime(adapter);
+  private onCompositionEnd = (event: CompositionEvent): void => {
+    const runtime = this.runtimeForInput(event);
+    if (!runtime) return;
     runtime.isComposing = false;
-    this.activeAdapter = adapter;
-
-    const text = adapter.readText();
-    const res = runtime.machine.onCompositionEnd(text, {
-      targetLang: this.settings.composeTargetLang,
-      autoTranslate: false,
-    });
-    this.executeCommands(runtime, res.commands);
+    this.processInput(runtime, runtime.adapter.readText());
   };
 
-  private onInput = (e: Event): void => {
-    if (!this.enabled || !this.settings.composeEnabled) return;
-    const targetEl = getEventTargetElement(e);
-    if (this.isInsideOurUi(targetEl)) return;
-    const adapter = resolveEditorAdapter(targetEl);
-    if (!adapter || !this.settings.composeEnabled) return;
-
-    const runtime = this.getOrCreateRuntime(adapter);
-    const text = adapter.readText();
-
+  private onInput = (event: Event): void => {
+    const runtime = this.runtimeForInput(event);
+    if (!runtime) return;
+    const text = runtime.adapter.readText();
     // Echo-loop guard
     if (runtime.isProgrammaticWrite) return;
     if (runtime.lastWrittenText !== null && text === runtime.lastWrittenText) {
       return;
     }
     runtime.lastWrittenText = null;
-    this.activeAdapter = adapter;
 
     if (this.pill.kind === 'draft') {
       this.availableDraft = null;
       this.hidePill();
     }
 
+    this.processInput(runtime, text);
+  };
+
+  private processInput(runtime: FieldRuntime, text: string): void {
+    this.activeAdapter = runtime.adapter;
     const res = runtime.machine.onUserInput(text, {
       isComposing: runtime.isComposing,
       targetLang: this.settings.composeTargetLang,
       autoTranslate: false,
     });
     this.executeCommands(runtime, res.commands);
-  };
+  }
 
   private onKeyDown = (e: KeyboardEvent): void => {
     if (!this.enabled || e.isComposing) return;
@@ -693,9 +643,6 @@ export class ContentController {
     if (this.destroyed) return;
     for (const cmd of commands) {
       switch (cmd.type) {
-        case 'CLEAR_TIMERS':
-          this.clearRuntimeTimers(runtime);
-          break;
         case 'CANCEL_TRANSLATE':
           runtime.activeHandle?.cancel();
           runtime.activeHandle = null;
@@ -705,6 +652,7 @@ export class ContentController {
             this.hidePill();
           }
           break;
+        case 'CLEAR_TIMERS':
         case 'SCHEDULE_DEBOUNCE':
         case 'SCHEDULE_AUTOFILL':
           break;
@@ -741,71 +689,20 @@ export class ContentController {
       runtime.isProgrammaticWrite = false;
     }
 
-    if (!result.ok) {
-      runtime.lastWrittenText = null;
-      const showCopyFallback = () => {
-        this.showPill(
-          {
-            kind: 'toast',
-            message:
-              targetMode === 'target'
-                ? '写入受限，点击复制译文'
-                : '写入受限，点击复制原文',
-            toggleAction: null,
-            draft: null,
-            copyText: text,
-          },
-          8000,
-        );
-      };
-
-      if (navigator.clipboard?.writeText) {
-        void navigator.clipboard
-          .writeText(text)
-          .then(() => {
-            this.showPill(
-              {
-                kind: 'toast',
-                message:
-                  targetMode === 'target'
-                    ? '已复制译文，请直接粘贴'
-                    : '已复制原文，请直接粘贴',
-                toggleAction: null,
-                draft: null,
-              },
-              3600,
-            );
-          })
-          .catch(() => {
-            showCopyFallback();
-          });
-      } else {
-        showCopyFallback();
-      }
+    const translated = targetMode === 'target';
+    if (result.ok) {
+      if (translated) this.showPill({ kind: 'translated', message: '已翻译', toggleAction: 'to-source' }, 3000);
+      else this.showPill({ kind: 'restored', message: '已还原', toggleAction: 'to-target' }, 2600);
       return;
     }
 
-    if (targetMode === 'target') {
-      this.showPill(
-        {
-          kind: 'translated',
-          message: '已翻译',
-          toggleAction: 'to-source',
-          draft: null,
-        },
-        3000,
-      );
-    } else {
-      this.showPill(
-        {
-          kind: 'restored',
-          message: '已还原',
-          toggleAction: 'to-target',
-          draft: null,
-        },
-        2600,
-      );
-    }
+    runtime.lastWrittenText = null;
+    const label = translated ? '译文' : '原文';
+    const offerCopy = () => this.showPill({ kind: 'toast', message: `写入受限，点击复制${label}`, copyText: text }, 8000);
+    if (!navigator.clipboard?.writeText) return offerCopy();
+    void navigator.clipboard.writeText(text)
+      .then(() => this.showPill({ kind: 'toast', message: `已复制${label}，请直接粘贴` }, 3600))
+      .catch(offerCopy);
   }
 
   private persistRuntimeDraft(runtime: FieldRuntime): void {
@@ -856,22 +753,28 @@ export class ContentController {
     const segments = diffParagraphChunks(runtime.paragraphCache, fullSourceText);
     const dirtySegments = segments.filter((s) => s.dirty);
 
-    if (dirtySegments.length === 0) {
-      const assembled = reassembleParagraphs(
-        segments.map((s) => ({
-          text: s.cachedTranslation ?? s.source,
-          separatorAfter: s.separatorAfter,
-        })),
-      );
-      this.finishCompose(runtime, revisionId, assembled, expected);
+    const workingTexts = segments.map((s) => s.dirty ? '' : (s.cachedTranslation ?? s.source));
+    const assemble = (partial = false) => reassembleParagraphs(segments.map((segment, index) => ({
+      text: partial && !workingTexts[index] ? (segment.dirty ? '...' : segment.source) : (workingTexts[index] ?? segment.source),
+      separatorAfter: segment.separatorAfter,
+    })));
+    if (!dirtySegments.length) {
+      this.finishCompose(runtime, revisionId, assemble(), expected);
       return;
     }
 
-    const workingTexts = segments.map((s) =>
-      s.dirty ? '' : (s.cachedTranslation ?? s.source),
-    );
+    const onError = (code: TranslateErrorCode, message: string) => {
+      runtime.activeHandle = null;
+      this.translating.delete(runtime);
+      runtime.machine.onTranslateError(revisionId, code, message);
+      if (code === 'ABORTED') {
+        if (this.pill.kind === 'translating') this.hidePill();
+        return;
+      }
+      if (code === 'NO_API_KEY' || code === 'AUTH_ERROR') message = '请点击右上角 SuiLingo 图标配置 API Key';
+      this.showPill({ kind: 'error', message }, 4500);
+    };
     let dirtyCursor = 0;
-
     const translateNextDirty = () => {
       if (runtime.machine.getState().revisionId !== revisionId) {
         if (this.pill.kind === 'translating') {
@@ -881,27 +784,8 @@ export class ContentController {
       }
 
       if (dirtyCursor >= dirtySegments.length) {
-        const finalText = reassembleParagraphs(
-          segments.map((s, idx) => ({
-            text: workingTexts[idx] ?? s.source,
-            separatorAfter: s.separatorAfter,
-          })),
-        );
-        if (!finalText.trim()) {
-          runtime.activeHandle = null;
-          this.translating.delete(runtime);
-          runtime.machine.onTranslateError(revisionId, 'PROVIDER_ERROR', '模型返回内容为空，请重试');
-          this.showPill(
-            {
-              kind: 'error',
-              message: '模型返回内容为空，请重试',
-              toggleAction: null,
-              draft: null,
-            },
-            4500,
-          );
-          return;
-        }
+        const finalText = assemble();
+        if (!finalText.trim()) return onError('PROVIDER_ERROR', '模型返回内容为空，请重试');
         runtime.paragraphCache = segments.map((s, idx) => ({
           source: s.source,
           translated: workingTexts[idx] ?? s.source,
@@ -914,90 +798,33 @@ export class ContentController {
 
       const seg = dirtySegments[dirtyCursor];
       if (!seg) return;
-      const prevSeg = seg.index > 0 ? segments[seg.index - 1]?.source : undefined;
-      const nextSeg =
-        seg.index < segments.length - 1 ? segments[seg.index + 1]?.source : undefined;
-
       runtime.activeHandle = this.client.translate(
         {
           mode: 'compose',
           text: seg.source,
           targetLang,
           tone: composeTone,
-          contextBefore: prevSeg,
-          contextAfter: nextSeg,
+          contextBefore: segments[seg.index - 1]?.source,
+          contextAfter: segments[seg.index + 1]?.source,
           domain: this.hostname,
         },
         {
           onChunk: (_delta, partial) => {
             workingTexts[seg.index] = partial;
-            const combined = reassembleParagraphs(
-              segments.map((s, idx) => ({
-                text: workingTexts[idx] || (s.dirty ? '...' : s.source),
-                separatorAfter: s.separatorAfter,
-              })),
-            );
-            runtime.machine.onTranslateChunk(revisionId, combined);
+            runtime.machine.onTranslateChunk(revisionId, assemble(true));
           },
           onDone: (doneText) => {
-            if (!doneText.trim()) {
-              runtime.activeHandle = null;
-              this.translating.delete(runtime);
-              runtime.machine.onTranslateError(
-                revisionId,
-                'PROVIDER_ERROR',
-                '模型返回内容为空，请检查模型配置',
-              );
-              this.showPill(
-                {
-                  kind: 'error',
-                  message: '模型返回内容为空，请检查模型配置',
-                  toggleAction: null,
-                  draft: null,
-                },
-                4500,
-              );
-              return;
-            }
+            if (!doneText.trim()) return onError('PROVIDER_ERROR', '模型返回内容为空，请检查模型配置');
             workingTexts[seg.index] = doneText;
             dirtyCursor += 1;
             translateNextDirty();
           },
-          onError: (code, message) => {
-            runtime.activeHandle = null;
-            this.translating.delete(runtime);
-            runtime.machine.onTranslateError(revisionId, code, message);
-            if (code !== 'ABORTED') {
-              const errMsg =
-                code === 'NO_API_KEY' || code === 'AUTH_ERROR'
-                  ? '请点击右上角 SuiLingo 图标配置 API Key'
-                  : message;
-              this.showPill(
-                {
-                  kind: 'error',
-                  message: errMsg,
-                  toggleAction: null,
-                  draft: null,
-                },
-                4500,
-              );
-            } else if (this.pill.kind === 'translating') {
-              this.hidePill();
-            }
-          },
+          onError,
         },
       );
     };
 
-    this.showPill(
-      {
-        kind: 'translating',
-        message: '翻译中…',
-        toggleAction: null,
-        draft: null,
-      },
-      null,
-    );
+    this.showPill({ kind: 'translating', message: '翻译中…' }, null);
     translateNextDirty();
   }
 

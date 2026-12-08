@@ -6,6 +6,20 @@ import {
   ProviderError,
 } from '@/providers';
 
+const openAIProfile = {
+  type: 'openai-compatible',
+  baseUrl: 'https://api.openai.com/v1',
+  apiKey: 'sk-test',
+  model: 'gpt-4o-mini',
+} as const;
+
+const geminiProfile = {
+  type: 'gemini',
+  baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+  apiKey: 'gm-test',
+  model: 'gemini-2.5-flash',
+} as const;
+
 function makeSseResponse(chunks: string[], status = 200): Response {
   const encoder = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
@@ -39,12 +53,7 @@ describe('BYOK Translation Providers', () => {
     const provider = new OpenAICompatibleProvider();
     const deltas: string[] = [];
     const result = await provider.translateStream(
-      {
-        type: 'openai-compatible',
-        baseUrl: 'https://api.openai.com/v1',
-        apiKey: 'sk-test',
-        model: 'gpt-4o-mini',
-      },
+      openAIProfile,
       { mode: 'compose', text: '你好世界', targetLang: 'en', tone: 'natural' },
       { onDelta: (d) => deltas.push(d) },
       new AbortController().signal,
@@ -59,12 +68,7 @@ describe('BYOK Translation Providers', () => {
     const provider = new OpenAICompatibleProvider();
     await expect(
       provider.translateStream(
-        {
-          type: 'openai-compatible',
-          baseUrl: 'https://api.openai.com/v1',
-          apiKey: '',
-          model: 'gpt-4o-mini',
-        },
+        { ...openAIProfile, apiKey: '' },
         { mode: 'reading', text: 'Hi', targetLang: 'zh-CN' },
         { onDelta: () => {} },
         new AbortController().signal,
@@ -76,12 +80,7 @@ describe('BYOK Translation Providers', () => {
     );
     await expect(
       provider.translateStream(
-        {
-          type: 'openai-compatible',
-          baseUrl: 'https://api.openai.com/v1',
-          apiKey: 'sk-bad',
-          model: 'gpt-4o-mini',
-        },
+        { ...openAIProfile, apiKey: 'sk-bad' },
         { mode: 'reading', text: 'Hi', targetLang: 'zh-CN' },
         { onDelta: () => {} },
         new AbortController().signal,
@@ -100,12 +99,7 @@ describe('BYOK Translation Providers', () => {
     const provider = new GeminiProvider();
     const deltas: string[] = [];
     const result = await provider.translateStream(
-      {
-        type: 'gemini',
-        baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-        apiKey: 'gm-test',
-        model: 'gemini-2.5-flash',
-      },
+      geminiProfile,
       { mode: 'reading', text: '早上好', targetLang: 'en' },
       { onDelta: (d) => deltas.push(d) },
       new AbortController().signal,
@@ -126,12 +120,7 @@ describe('BYOK Translation Providers', () => {
     const provider = new OpenAICompatibleProvider();
     const deltas: string[] = [];
     const result = await provider.translateStream(
-      {
-        type: 'openai-compatible',
-        baseUrl: 'https://api.openai.com/v1',
-        apiKey: 'sk-test',
-        model: 'gpt-4o-mini',
-      },
+      openAIProfile,
       { mode: 'compose', text: '你好呀', targetLang: 'en' },
       { onDelta: (d) => deltas.push(d) },
       new AbortController().signal,
@@ -151,12 +140,7 @@ describe('BYOK Translation Providers', () => {
 
     const provider = new GeminiProvider();
     const result = await provider.translateStream(
-      {
-        type: 'gemini',
-        baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-        apiKey: 'gm-test',
-        model: 'gemini-2.5-flash',
-      },
+      geminiProfile,
       { mode: 'compose', text: '你好', targetLang: 'en' },
       { onDelta: () => {} },
       new AbortController().signal,
@@ -166,12 +150,7 @@ describe('BYOK Translation Providers', () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(makeSseResponse(['data: [DONE]\n\n']));
     await expect(
       provider.translateStream(
-        {
-          type: 'gemini',
-          baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-          apiKey: 'gm-test',
-          model: 'gemini-2.5-flash',
-        },
+        geminiProfile,
         { mode: 'compose', text: '你好', targetLang: 'en' },
         { onDelta: () => {} },
         new AbortController().signal,

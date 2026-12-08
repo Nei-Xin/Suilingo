@@ -14,17 +14,21 @@ export function normalizeForCompare(raw: string): string {
   return normalizeEditableText(raw).trim();
 }
 
+function selectContents(el: HTMLElement, collapseToEnd = false): void {
+  const selection = el.ownerDocument.defaultView?.getSelection() ?? window.getSelection();
+  if (!selection) return;
+  const range = el.ownerDocument.createRange();
+  range.selectNodeContents(el);
+  if (collapseToEnd) range.collapse(false);
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
 function moveCaretToEnd(el: HTMLElement): void {
   try {
-    const selection = el.ownerDocument.defaultView?.getSelection() ?? window.getSelection();
-    if (!selection) return;
-    const range = el.ownerDocument.createRange();
-    range.selectNodeContents(el);
-    range.collapse(false);
-    selection.removeAllRanges();
-    selection.addRange(range);
+    selectContents(el, true);
   } catch {
-    // ignore
+    // Some editors manage their own selection.
   }
 }
 
@@ -38,7 +42,7 @@ export class ContentEditableAdapter implements EditorAdapter {
 
   readText(): string {
     const raw =
-      typeof this.element.innerText === 'string' && this.element.innerText !== undefined
+      typeof this.element.innerText === 'string'
         ? this.element.innerText
         : (this.element.textContent ?? '');
     return normalizeEditableText(raw);
@@ -51,72 +55,42 @@ export class ContentEditableAdapter implements EditorAdapter {
   writeText(text: string): WriteResult {
     const el = this.element;
     const doc = el.ownerDocument;
-    const win = doc.defaultView ?? window;
     const expected = text.replace(/\r\n/g, '\n');
     el.focus();
 
-    // Strategy 1: Native selectAll inside editor + execCommand('insertText') — ideal for ProseMirror/ChatGPT
-    try {
-      if (typeof doc.execCommand === 'function') {
-        const active = doc.activeElement;
-        if (active === el || (active && el.contains(active))) {
-          doc.execCommand('selectAll', false);
-          doc.execCommand('insertText', false, expected);
-          if (this.matchesExpected(expected)) {
-            moveCaretToEnd(el);
-            return { ok: true };
-          }
-        }
-      }
-    } catch {
-      // fall through
-    }
-
-    // Strategy 2: Range selectNodeContents + execCommand('insertText')
-    try {
-      const selection = win.getSelection();
-      if (selection) {
-        const range = doc.createRange();
-        range.selectNodeContents(el);
-        selection.removeAllRanges();
-        selection.addRange(range);
-      }
-      if (typeof doc.execCommand === 'function') {
-        doc.execCommand('insertText', false, expected);
-        if (this.matchesExpected(expected)) {
+    // Rich editors differ in which native editing operations they accept.
+    const nativeInsert = () => doc.execCommand('insertText', false, expected);
+    const attempts = [
+      () => {
+        if (!el.contains(doc.activeElement) || !doc.execCommand) return false;
+        doc.execCommand('selectAll', false);
+        nativeInsert();
+        return true;
+      },
+      () => {
+        selectContents(el);
+        if (!doc.execCommand) return false;
+        nativeInsert();
+        return true;
+      },
+      () => {
+        if (typeof DataTransfer === 'undefined' || typeof ClipboardEvent === 'undefined') return false;
+        selectContents(el);
+        const clipboardData = new DataTransfer();
+        clipboardData.setData('text/plain', expected);
+        el.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }));
+        return true;
+      },
+    ];
+    for (const attempt of attempts) {
+      try {
+        if (attempt() && this.matchesExpected(expected)) {
           moveCaretToEnd(el);
           return { ok: true };
         }
+      } catch {
+        // Try the next editing operation.
       }
-    } catch {
-      // fall through
-    }
-
-    // Strategy 3: Synthetic ClipboardEvent('paste')
-    try {
-      if (typeof DataTransfer !== 'undefined' && typeof ClipboardEvent !== 'undefined') {
-        const selection = win.getSelection();
-        if (selection) {
-          const range = doc.createRange();
-          range.selectNodeContents(el);
-          selection.removeAllRanges();
-          selection.addRange(range);
-        }
-        const dt = new DataTransfer();
-        dt.setData('text/plain', expected);
-        const pasteEvt = new ClipboardEvent('paste', {
-          bubbles: true,
-          cancelable: true,
-          clipboardData: dt,
-        });
-        el.dispatchEvent(pasteEvt);
-        if (this.matchesExpected(expected)) {
-          moveCaretToEnd(el);
-          return { ok: true };
-        }
-      }
-    } catch {
-      // fall through
     }
 
     // Strategy 4: Direct DOM update (preserving single ProseMirror <p> wrapper when possible) + InputEvent

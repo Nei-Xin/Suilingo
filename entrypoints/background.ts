@@ -14,7 +14,7 @@ import {
   type TestProviderResponse,
 } from '@/shared/messages';
 import { getSecrets, getSettings, isTranslationEnabled } from '@/shared/storage';
-import type { ProviderProfile, ProviderStatus } from '@/shared/types';
+import type { ProviderProfile, ProviderStatus, TranslateErrorCode } from '@/shared/types';
 
 export default defineBackground(() => {
   const draftStore = new DraftStore();
@@ -91,19 +91,22 @@ export default defineBackground(() => {
         const { payload } = msg;
         const { requestId } = payload;
 
-        const existing = controllers.get(requestId);
-        if (existing) existing.abort();
+        controllers.get(requestId)?.abort();
 
         const controller = new AbortController();
         controllers.set(requestId, controller);
 
         void (async () => {
+          const reportError = (code: TranslateErrorCode, message: string) =>
+            safePost({ type: 'TRANSLATE_ERROR', requestId, code, message });
+          const done = (fullText: string, cached: boolean) =>
+            safePost({ type: 'TRANSLATE_DONE', requestId, fullText, cached });
           const heartbeat = () => safePost({ type: 'TRANSLATE_PENDING', requestId });
           heartbeat();
           const heartbeatId = setInterval(heartbeat, TRANSLATION_HEARTBEAT_MS);
           const expire = (message: string) => {
             if (controller.signal.aborted) return;
-            safePost({ type: 'TRANSLATE_ERROR', requestId, code: 'NETWORK_ERROR', message });
+            reportError('NETWORK_ERROR', message);
             controller.abort();
           };
           let timeoutId = setTimeout(
@@ -120,58 +123,34 @@ export default defineBackground(() => {
             const hosts = [payload.domain ?? ''];
             if (port.sender?.tab?.url) hosts.push(new URL(port.sender.tab.url).hostname);
             if (!isTranslationEnabled(settings, hosts) || (payload.mode === 'compose' && !settings.composeEnabled)) {
-              safePost({ type: 'TRANSLATE_ERROR', requestId, code: 'PROVIDER_ERROR', message: '当前页面已暂停翻译' });
+              reportError('PROVIDER_ERROR', '当前页面已暂停翻译');
               return;
             }
             if (controller.signal.aborted) return;
             const profile = selectProfile(payload.mode, secrets);
 
             if (!hasCredentials(profile)) {
-              safePost({
-                type: 'TRANSLATE_ERROR',
-                requestId,
-                code: 'NO_API_KEY',
-                message: '请先在扩展设置中填写 API Key',
-              });
+              reportError('NO_API_KEY', '请先在扩展设置中填写 API Key');
               return;
             }
 
             const cacheKey = buildTranslationCacheKey({
               providerType: profile.type,
               baseUrl: profile.baseUrl,
-              domain: payload.domain,
               model: profile.model,
-              mode: payload.mode,
-              targetLang: payload.targetLang,
-              tone: payload.tone,
-              contextBefore: payload.contextBefore,
-              contextAfter: payload.contextAfter,
-              text: payload.text,
+              ...payload,
             });
 
             const cached = cache.get(cacheKey);
             if (cached !== undefined) {
-              safePost({
-                type: 'TRANSLATE_DONE',
-                requestId,
-                fullText: cached,
-                cached: true,
-              });
+              done(cached, true);
               return;
             }
 
             const provider = getProvider(profile.type);
             const result = await provider.translateStream(
               profile,
-              {
-                mode: payload.mode,
-                text: payload.text,
-                targetLang: payload.targetLang,
-                tone: payload.tone,
-                contextBefore: payload.contextBefore,
-                contextAfter: payload.contextAfter,
-                domain: payload.domain,
-              },
+              payload,
               {
                 onDelta: (delta, fullText) => {
                   if (controller.signal.aborted) return;
@@ -192,31 +171,13 @@ export default defineBackground(() => {
               if (result.trim()) {
                 cache.set(cacheKey, result);
               }
-              safePost({
-                type: 'TRANSLATE_DONE',
-                requestId,
-                fullText: result,
-                cached: false,
-              });
+              done(result, false);
             }
           } catch (err) {
             if (controller.signal.aborted) return;
-            if (err instanceof ProviderError) {
-              if (err.code === 'ABORTED') return;
-              safePost({
-                type: 'TRANSLATE_ERROR',
-                requestId,
-                code: err.code,
-                message: err.message,
-              });
-            } else {
-              safePost({
-                type: 'TRANSLATE_ERROR',
-                requestId,
-                code: 'PROVIDER_ERROR',
-                message: (err as Error)?.message ?? '翻译请求发生未知错误',
-              });
-            }
+            if (err instanceof ProviderError && err.code === 'ABORTED') return;
+            reportError(err instanceof ProviderError ? err.code : 'PROVIDER_ERROR',
+              (err as Error)?.message ?? '翻译请求发生未知错误');
           } finally {
             clearTimeout(timeoutId);
             clearInterval(heartbeatId);
@@ -262,14 +223,7 @@ export default defineBackground(() => {
       const timeout = setTimeout(() => controller.abort(), TRANSLATION_FIRST_RESPONSE_MS);
       void getProvider(msg.profile.type)
         .testConnection(msg.profile, controller.signal)
-        .then((res) => {
-          const out: TestProviderResponse = {
-            ok: true,
-            latencyMs: res.latencyMs,
-            sample: res.sample,
-          };
-          sendResponse(out);
-        })
+        .then((res) => sendResponse({ ok: true, ...res } satisfies TestProviderResponse))
         .catch((err) => {
           const code = err instanceof ProviderError ? err.code : 'PROVIDER_ERROR';
           const out: TestProviderResponse = {
